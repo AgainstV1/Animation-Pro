@@ -1,0 +1,7 @@
+{"commandId":"c1","source":"manual","tool":"get_scene_summary","arguments":{"maxObjects":50,"includeKeyframes":false,"includeMaterials":false}}
+{"commandId":"c2","source":"manual","tool":"create_collection","arguments":{"name":"Lights","parentCollectionId":"col_scene"}}
+{"commandId":"c3","source":"manual","tool":"set_transform","arguments":{"objectId":"obj_0003","location":[2.0,1.0,-1.0],"rotationDeg":[0.0,45.0,0.0],"scale":[1.0,1.0,1.0]}}
+{"commandId":"c4","source":"manual","tool":"duplicate_object","arguments":{"objectId":"obj_0003","linkedMesh":true,"name":"ParentBox"}}
+{"commandId":"c5","source":"manual","tool":"set_object_flags","arguments":{"objectId":"obj_0004","wireframe":true,"visible":true}}
+{"commandId":"c6","source":"manual","tool":"reparent_object","arguments":{"objectId":"obj_0004","parentId":null,"keepWorldTransform":true}}
+{"commandId":"c7","source":"manual","tool":"get_object_details","arguments":{"objectId":"obj_0004"}}

@@ -1,0 +1,124 @@
+{
+  "format": "apro",
+  "schemaVersion": 1,
+  "coordinateSystem": "+Y_up",
+  "nextId": 6,
+  "nextMeshId": 2,
+  "frame": 0.0,
+  "fps": 24.0,
+  "startFrame": 0,
+  "endFrame": 240,
+  "activeCameraId": "obj_0001",
+  "activeObjectId": "obj_0003",
+  "selectedIds": [
+    "obj_0003"
+  ],
+  "collections": [
+    {
+      "id": "col_scene",
+      "name": "Scene Collection",
+      "parentCollectionId": null,
+      "flags": {
+        "visible": true,
+        "locked": false,
+        "renderable": true,
+        "wireframe": false
+      }
+    },
+    {
+      "id": "col_0005",
+      "name": "Props",
+      "parentCollectionId": "col_scene",
+      "flags": {
+        "visible": true,
+        "locked": false,
+        "renderable": true,
+        "wireframe": false
+      }
+    }
+  ],
+  "nodes": [
+    {
+      "id": "obj_0001",
+      "name": "Camera",
+      "type": "camera",
+      "collectionId": "col_scene",
+      "parentId": null,
+      "localTransform": {
+        "location": [0.0, 2.0, 6.0],
+        "rotation": [-0.1305262, 0.0, 0.0, 0.9914449],
+        "scale": [1.0, 1.0, 1.0]
+      },
+      "flags": {
+        "visible": true,
+        "locked": false,
+        "renderable": true,
+        "wireframe": false
+      },
+      "meshDataId": null,
+      "metadata": {}
+    },
+    {
+      "id": "obj_0002",
+      "name": "Sun",
+      "type": "light",
+      "collectionId": "col_scene",
+      "parentId": null,
+      "localTransform": {
+        "location": [4.0, 6.0, 4.0],
+        "rotation": [-0.3647052, 0.2778159, 0.1150751, 0.8811196],
+        "scale": [1.0, 1.0, 1.0]
+      },
+      "flags": {
+        "visible": true,
+        "locked": false,
+        "renderable": true,
+        "wireframe": false
+      },
+      "meshDataId": null,
+      "metadata": {}
+    },
+    {
+      "id": "obj_0003",
+      "name": "ParentBox",
+      "type": "mesh",
+      "collectionId": "col_0005",
+      "parentId": null,
+      "localTransform": {
+        "location": [1.0, 0.5, 0.0],
+        "rotation": [0.0, 0.0, 0.0, 1.0],
+        "scale": [1.0, 1.0, 1.0]
+      },
+      "flags": {
+        "visible": true,
+        "locked": false,
+        "renderable": true,
+        "wireframe": false
+      },
+      "meshDataId": "mesh_0001",
+      "metadata": {
+        "note": "fixture_parent"
+      }
+    },
+    {
+      "id": "obj_0004",
+      "name": "ChildBox",
+      "type": "mesh",
+      "collectionId": "col_0005",
+      "parentId": "obj_0003",
+      "localTransform": {
+        "location": [0.0, 1.5, 0.0],
+        "rotation": [0.0, 0.0, 0.0, 1.0],
+        "scale": [0.5, 0.5, 0.5]
+      },
+      "flags": {
+        "visible": true,
+        "locked": false,
+        "renderable": true,
+        "wireframe": false
+      },
+      "meshDataId": "mesh_0001",
+      "metadata": {}
+    }
+  ]
+}
