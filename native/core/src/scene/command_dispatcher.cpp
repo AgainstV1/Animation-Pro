@@ -1,7 +1,9 @@
 #include "animpro/scene/command_dispatcher.hpp"
 #include "animpro/scene/naming.hpp"
 
+#include <cstdint>
 #include <filesystem>
+#include <limits>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -101,11 +103,24 @@ static CommandResult dispatchValidated(
             incMats = args["includeMaterials"].get<bool>();
         }
         if (args.contains("maxObjects")) {
-            if (!args["maxObjects"].is_number_integer()) {
+            const auto& val = args["maxObjects"];
+            if (!val.is_number_integer()) {
                 return CommandResult::failure(commandId, tool, ErrorCode::INVALID_ARGUMENT, "maxObjects must be an integer");
             }
-            const int requested = args["maxObjects"].get<int>();
-            maxObjs = requested < 1 ? 1 : (requested > 200 ? 200 : requested);
+            std::int64_t requested = 0;
+            if (val.is_number_unsigned()) {
+                const auto u = val.get<std::uint64_t>();
+                if (u > static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max())) {
+                    return CommandResult::failure(commandId, tool, ErrorCode::INVALID_ARGUMENT, "maxObjects must be in 1..200");
+                }
+                requested = static_cast<std::int64_t>(u);
+            } else {
+                requested = val.get<std::int64_t>();
+            }
+            if (requested < 1 || requested > 200) {
+                return CommandResult::failure(commandId, tool, ErrorCode::INVALID_ARGUMENT, "maxObjects must be in 1..200");
+            }
+            maxObjs = static_cast<int>(requested);
         }
         return CommandResult::success(
             commandId, tool, "Scene summary returned",
@@ -158,7 +173,7 @@ static CommandResult dispatchValidated(
             return CommandResult::failure(commandId, tool, ErrorCode::INVALID_ARGUMENT, "Missing required string 'name'");
         }
         std::optional<std::string> parentColId;
-        if (args.contains("parentCollectionId") && !args["parentCollectionId"].is_null()) {
+        if (args.contains("parentCollectionId")) {
             if (!args["parentCollectionId"].is_string()) {
                 return CommandResult::failure(commandId, tool, ErrorCode::INVALID_ARGUMENT, "parentCollectionId must be a string");
             }
@@ -344,6 +359,9 @@ static CommandResult dispatchValidated(
         if (!checkUnknownKeys(args, kAllowed, badKey)) {
             return CommandResult::failure(commandId, tool, ErrorCode::INVALID_ARGUMENT, "Unknown argument: " + badKey);
         }
+        if (args.contains("convertYUpToZUp") && !args["convertYUpToZUp"].is_boolean()) {
+            return CommandResult::failure(commandId, tool, ErrorCode::INVALID_ARGUMENT, "convertYUpToZUp must be a boolean");
+        }
         if (!args.contains("format") || !args["format"].is_string()) {
             return CommandResult::failure(commandId, tool, ErrorCode::INVALID_ARGUMENT, "Missing required string 'format'");
         }
@@ -373,13 +391,16 @@ static CommandResult dispatchValidated(
     }
 
     return CommandResult::failure(
-        commandId, tool, ErrorCode::INVALID_ARGUMENT,
+        commandId, tool, ErrorCode::UNSUPPORTED_TOOL,
         "Unknown tool '" + tool + "'");
 }
 
 CommandResult executeCommandJson(Scene& scene, const std::string& commandJson) {
     try {
-        const nlohmann::json env = nlohmann::json::parse(commandJson, nullptr, /*allow_exceptions=*/false);
+        if (commandJson.find('\0') != std::string::npos) {
+            return CommandResult::failure("", "", ErrorCode::INVALID_ARGUMENT, "Command JSON contains embedded NUL byte");
+        }
+        const nlohmann::json env = nlohmann::json::parse(commandJson.begin(), commandJson.end(), nullptr, /*allow_exceptions=*/false);
         if (env.is_discarded() || !env.is_object()) {
             return CommandResult::failure("", "", ErrorCode::INVALID_ARGUMENT, "Malformed JSON command envelope");
         }

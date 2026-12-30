@@ -20,6 +20,16 @@ data class HistoryEntry(
 )
 
 /**
+ * Planned undo/redo transition computed without mutating [HistoryStack].
+ */
+data class HistoryPlan(
+    val checkpoint: EngineCheckpoint,
+    val stepCount: Int,
+    val resultingUndoSize: Int,
+    val resultingRedoSize: Int,
+)
+
+/**
  * Bounded Undo/Redo ring stack supporting:
  * - continuous drag coalescing via `coalesceKey` (keeps earliest `beforeCheckpoint`, latest `afterCheckpoint`)
  * - atomic multi-command AI turn rollback via `batchId`
@@ -72,6 +82,22 @@ class HistoryStack(
     }
 
     /**
+     * Returns the checkpoint and step count that [undoSteps] would restore
+     * without mutating either stack, or `null` if undo is empty or `steps <= 0`.
+     */
+    fun peekUndoSteps(steps: Int): HistoryPlan? {
+        if (steps <= 0 || undoStack.isEmpty()) return null
+        val count = minOf(steps, undoStack.size)
+        val targetIndex = undoStack.size - count
+        return HistoryPlan(
+            checkpoint = undoStack[targetIndex].beforeCheckpoint,
+            stepCount = count,
+            resultingUndoSize = undoStack.size - count,
+            resultingRedoSize = redoStack.size + count,
+        )
+    }
+
+    /**
      * Undoes up to [steps] entries and returns the checkpoint to restore,
      * or `null` if the undo stack is empty or `steps <= 0`.
      */
@@ -88,6 +114,16 @@ class HistoryStack(
     }
 
     /**
+     * Returns the checkpoint and step count that [undoBatch] would restore
+     * without mutating either stack, or `null` if [batchId] is absent.
+     */
+    fun peekUndoBatch(batchId: String): HistoryPlan? {
+        val oldestIndex = undoStack.indexOfFirst { it.batchId == batchId }
+        if (oldestIndex < 0) return null
+        return peekUndoSteps(undoStack.size - oldestIndex)
+    }
+
+    /**
      * Atomically rolls back the oldest entry matching [batchId] along with all
      * newer entries above it onto the redo stack (preserving forward redo order).
      * Returns that oldest entry's `beforeCheckpoint`, or `null` if [batchId] is absent.
@@ -97,6 +133,22 @@ class HistoryStack(
         if (oldestIndex < 0) return null
         val entriesToPop = undoStack.size - oldestIndex
         return undoSteps(entriesToPop)
+    }
+
+    /**
+     * Returns the checkpoint and step count that [redoSteps] would restore
+     * without mutating either stack, or `null` if redo is empty or `steps <= 0`.
+     */
+    fun peekRedoSteps(steps: Int): HistoryPlan? {
+        if (steps <= 0 || redoStack.isEmpty()) return null
+        val count = minOf(steps, redoStack.size)
+        val targetIndex = redoStack.size - count
+        return HistoryPlan(
+            checkpoint = redoStack[targetIndex].afterCheckpoint,
+            stepCount = count,
+            resultingUndoSize = undoStack.size + count,
+            resultingRedoSize = redoStack.size - count,
+        )
     }
 
     /**

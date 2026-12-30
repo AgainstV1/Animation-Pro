@@ -2,10 +2,12 @@
 #include "animpro/scene/naming.hpp"
 
 #include <cerrno>
+#include <cstdint>
 #include <cstring>
 #include <fcntl.h>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <sys/stat.h>
 #include <unistd.h>
 #include <unordered_set>
@@ -189,17 +191,58 @@ CommandResult Scene::fromAproJson(const nlohmann::json& j, Scene& outScene, cons
         }
         loaded.fps_ = j["fps"].get<double>();
     }
-    if (j.contains("startFrame") && j["startFrame"].is_number_integer()) {
-        loaded.startFrame_ = j["startFrame"].get<int>();
+    if (j.contains("startFrame")) {
+        if (!j["startFrame"].is_number_integer()) {
+            return CommandResult::failure(commandId, "load_apro", ErrorCode::INVALID_ARGUMENT, "startFrame must be an integer");
+        }
+        std::int64_t sf = 0;
+        if (j["startFrame"].is_number_unsigned()) {
+            const auto u = j["startFrame"].get<std::uint64_t>();
+            if (u > static_cast<std::uint64_t>(std::numeric_limits<int>::max())) {
+                return CommandResult::failure(commandId, "load_apro", ErrorCode::INVALID_ARGUMENT, "startFrame out of range");
+            }
+            sf = static_cast<std::int64_t>(u);
+        } else {
+            sf = j["startFrame"].get<std::int64_t>();
+        }
+        if (sf < 0 || sf > std::numeric_limits<int>::max()) {
+            return CommandResult::failure(commandId, "load_apro", ErrorCode::INVALID_ARGUMENT, "startFrame must be >= 0");
+        }
+        loaded.startFrame_ = static_cast<int>(sf);
     }
-    if (j.contains("endFrame") && j["endFrame"].is_number_integer()) {
-        loaded.endFrame_ = j["endFrame"].get<int>();
+    if (j.contains("endFrame")) {
+        if (!j["endFrame"].is_number_integer()) {
+            return CommandResult::failure(commandId, "load_apro", ErrorCode::INVALID_ARGUMENT, "endFrame must be an integer");
+        }
+        std::int64_t ef = 0;
+        if (j["endFrame"].is_number_unsigned()) {
+            const auto u = j["endFrame"].get<std::uint64_t>();
+            if (u > static_cast<std::uint64_t>(std::numeric_limits<int>::max())) {
+                return CommandResult::failure(commandId, "load_apro", ErrorCode::INVALID_ARGUMENT, "endFrame out of range");
+            }
+            ef = static_cast<std::int64_t>(u);
+        } else {
+            ef = j["endFrame"].get<std::int64_t>();
+        }
+        if (ef < 1 || ef > std::numeric_limits<int>::max()) {
+            return CommandResult::failure(commandId, "load_apro", ErrorCode::INVALID_ARGUMENT, "endFrame must be >= 1");
+        }
+        loaded.endFrame_ = static_cast<int>(ef);
     }
-    if (j.contains("nextId") && j["nextId"].is_number_unsigned()) {
-        loaded.nextId_ = std::max<uint64_t>(1, j["nextId"].get<uint64_t>());
+    if (loaded.endFrame_ <= loaded.startFrame_) {
+        return CommandResult::failure(commandId, "load_apro", ErrorCode::INVALID_ARGUMENT, "endFrame must be greater than startFrame");
     }
-    if (j.contains("nextMeshId") && j["nextMeshId"].is_number_unsigned()) {
-        loaded.nextMeshId_ = std::max<uint64_t>(1, j["nextMeshId"].get<uint64_t>());
+    if (j.contains("nextId")) {
+        if (!j["nextId"].is_number_unsigned() || j["nextId"].get<uint64_t>() < 1) {
+            return CommandResult::failure(commandId, "load_apro", ErrorCode::INVALID_ARGUMENT, "nextId must be a positive integer (>= 1)");
+        }
+        loaded.nextId_ = j["nextId"].get<uint64_t>();
+    }
+    if (j.contains("nextMeshId")) {
+        if (!j["nextMeshId"].is_number_unsigned() || j["nextMeshId"].get<uint64_t>() < 1) {
+            return CommandResult::failure(commandId, "load_apro", ErrorCode::INVALID_ARGUMENT, "nextMeshId must be a positive integer (>= 1)");
+        }
+        loaded.nextMeshId_ = j["nextMeshId"].get<uint64_t>();
     }
 
     // Parse collections
@@ -341,11 +384,15 @@ CommandResult Scene::fromAproJson(const nlohmann::json& j, Scene& outScene, cons
         if (!j["selectedIds"].is_array()) {
             return CommandResult::failure(commandId, "load_apro", ErrorCode::INVALID_ARGUMENT, "selectedIds must be an array");
         }
+        std::unordered_set<std::string> seenSelected;
         for (const auto& sid : j["selectedIds"]) {
             if (!sid.is_string() || nodeIds.count(sid.get<std::string>()) == 0) {
                 return CommandResult::failure(commandId, "load_apro", ErrorCode::NOT_FOUND, "selectedIds references missing node");
             }
-            loaded.selectedIds_.push_back(sid.get<std::string>());
+            const std::string id = sid.get<std::string>();
+            if (seenSelected.insert(id).second) {
+                loaded.selectedIds_.push_back(id);
+            }
         }
     }
 
@@ -407,7 +454,7 @@ CommandResult Scene::saveAproAtomic(
             "Simulated atomic write failure before rename");
     }
 
-    // Verify exact byte count and readable header prefix on the written temp file
+    // Verify exact byte count and full JSON manifest on the written temp file
     struct stat st{};
     if (::stat(tmpPath.c_str(), &st) != 0 ||
         static_cast<std::size_t>(st.st_size) != payload.size()) {
@@ -422,8 +469,9 @@ CommandResult Scene::saveAproAtomic(
         verifyIn.read(verifyPayload.data(), static_cast<std::streamsize>(verifyPayload.size()));
         const std::size_t readBytes = static_cast<std::size_t>(verifyIn.gcount());
         const bool hasExtra = verifyIn.peek() != std::char_traits<char>::eof();
-        const nlohmann::json parsed = (readBytes == payload.size() && !hasExtra)
-            ? nlohmann::json::parse(verifyPayload, nullptr, /*allow_exceptions=*/false)
+        const bool hasNul = verifyPayload.find('\0') != std::string::npos;
+        const nlohmann::json parsed = (readBytes == payload.size() && !hasExtra && !hasNul)
+            ? nlohmann::json::parse(verifyPayload.begin(), verifyPayload.end(), nullptr, /*allow_exceptions=*/false)
             : nlohmann::json(nlohmann::json::value_t::discarded);
         const bool validManifest =
             !parsed.is_discarded() &&
@@ -496,13 +544,19 @@ CommandResult Scene::loadApro(const std::string& fullPath, const std::string& co
             "Short read while reading '" + fullPath + "'");
     }
 
+    if (content.find('\0') != std::string::npos) {
+        return CommandResult::failure(
+            commandId, "load_apro", ErrorCode::IO_ERROR,
+            "File contains embedded NUL byte");
+    }
+
     if (!isValidUtf8(content)) {
         return CommandResult::failure(
             commandId, "load_apro", ErrorCode::IO_ERROR,
             "File is not valid UTF-8");
     }
 
-    const nlohmann::json parsed = nlohmann::json::parse(content, nullptr, /*allow_exceptions=*/false);
+    const nlohmann::json parsed = nlohmann::json::parse(content.begin(), content.end(), nullptr, /*allow_exceptions=*/false);
     if (parsed.is_discarded()) {
         return CommandResult::failure(
             commandId, "load_apro", ErrorCode::INVALID_ARGUMENT,

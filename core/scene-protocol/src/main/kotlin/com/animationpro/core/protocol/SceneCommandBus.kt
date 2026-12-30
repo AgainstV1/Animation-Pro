@@ -2,7 +2,6 @@ package com.animationpro.core.protocol
 
 import com.animationpro.core.model.ErrorCode
 import com.animationpro.core.model.SceneSnapshot
-import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.intOrNull
@@ -52,14 +51,23 @@ class SceneCommandBus(
                 message = "Redo steps must be in 1..50, got $steps",
             )
         }
-        val checkpoint = history.redoSteps(steps)
+        val plan = history.peekRedoSteps(steps)
             ?: return CommandResult.failure(
                 commandId = commandId,
                 tool = "redo",
                 code = ErrorCode.NOT_FOUND,
                 message = "Nothing to redo",
             )
-        val restored = backend.restoreCheckpoint(checkpoint)
+        val restored = try {
+            backend.restoreCheckpoint(plan.checkpoint)
+        } catch (e: Exception) {
+            return CommandResult.failure(
+                commandId = commandId,
+                tool = "redo",
+                code = ErrorCode.IO_ERROR,
+                message = "Failed to restore checkpoint during redo: ${e.message ?: e::class.simpleName}",
+            )
+        }
         if (!restored) {
             return CommandResult.failure(
                 commandId = commandId,
@@ -68,12 +76,13 @@ class SceneCommandBus(
                 message = "Failed to restore checkpoint during redo",
             )
         }
+        history.redoSteps(plan.stepCount)
         CommandResult.success(
             commandId = commandId,
             tool = "redo",
-            message = "Redid $steps step(s)",
+            message = "Redid ${plan.stepCount} step(s)",
             data = buildJsonObject {
-                put("steps", steps)
+                put("steps", plan.stepCount)
                 put("undoSize", history.undoSize)
                 put("redoSize", history.redoSize)
             },
@@ -130,44 +139,67 @@ class SceneCommandBus(
         val batchId = (command.arguments["batchId"] as? JsonPrimitive)
             ?.takeIf { it.isString }
             ?.content
-        val checkpoint: EngineCheckpoint?
-        val data: JsonObject
-        val message: String
 
         if (batchId != null) {
-            checkpoint = history.undoBatch(batchId)
+            val plan = history.peekUndoBatch(batchId)
                 ?: return CommandResult.failure(
                     command.commandId, command.tool, ErrorCode.NOT_FOUND,
                     "No history entries found for batchId '$batchId'",
                 )
-            message = "Rolled back batch '$batchId'"
-            data = buildJsonObject {
-                put("batchId", batchId)
-                put("undoSize", history.undoSize)
-                put("redoSize", history.redoSize)
+            val restored = try {
+                backend.restoreCheckpoint(plan.checkpoint)
+            } catch (e: Exception) {
+                return CommandResult.failure(
+                    command.commandId, command.tool, ErrorCode.IO_ERROR,
+                    "Failed to restore checkpoint during undo_last: ${e.message ?: e::class.simpleName}",
+                )
             }
+            if (!restored) {
+                return CommandResult.failure(
+                    command.commandId, command.tool, ErrorCode.IO_ERROR,
+                    "Failed to restore checkpoint during undo_last",
+                )
+            }
+            history.undoBatch(batchId)
+            return CommandResult.success(
+                command.commandId, command.tool,
+                "Rolled back batch '$batchId'",
+                buildJsonObject {
+                    put("batchId", batchId)
+                    put("undoSize", history.undoSize)
+                    put("redoSize", history.redoSize)
+                },
+            )
         } else {
             val steps = (command.arguments["steps"] as? JsonPrimitive)?.intOrNull ?: 1
-            checkpoint = history.undoSteps(steps)
+            val plan = history.peekUndoSteps(steps)
                 ?: return CommandResult.failure(
                     command.commandId, command.tool, ErrorCode.NOT_FOUND,
                     "Nothing to undo",
                 )
-            message = "Undid up to $steps step(s)"
-            data = buildJsonObject {
-                put("steps", steps)
-                put("undoSize", history.undoSize)
-                put("redoSize", history.redoSize)
+            val restored = try {
+                backend.restoreCheckpoint(plan.checkpoint)
+            } catch (e: Exception) {
+                return CommandResult.failure(
+                    command.commandId, command.tool, ErrorCode.IO_ERROR,
+                    "Failed to restore checkpoint during undo_last: ${e.message ?: e::class.simpleName}",
+                )
             }
-        }
-
-        val restored = backend.restoreCheckpoint(checkpoint)
-        return if (restored) {
-            CommandResult.success(command.commandId, command.tool, message, data)
-        } else {
-            CommandResult.failure(
-                command.commandId, command.tool, ErrorCode.IO_ERROR,
-                "Failed to restore checkpoint during undo_last",
+            if (!restored) {
+                return CommandResult.failure(
+                    command.commandId, command.tool, ErrorCode.IO_ERROR,
+                    "Failed to restore checkpoint during undo_last",
+                )
+            }
+            history.undoSteps(plan.stepCount)
+            return CommandResult.success(
+                command.commandId, command.tool,
+                "Undid up to $steps step(s)",
+                buildJsonObject {
+                    put("steps", plan.stepCount)
+                    put("undoSize", history.undoSize)
+                    put("redoSize", history.redoSize)
+                },
             )
         }
     }

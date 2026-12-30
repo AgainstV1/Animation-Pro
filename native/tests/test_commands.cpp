@@ -99,5 +99,53 @@ TEST_CASE("unknown_tool_rejected") {
     Scene s;
     const auto res = executeCommandJson(s, R"({"commandId":"u1","tool":"run_python","arguments":{}})");
     CHECK_FALSE(res.ok);
-    CHECK(res.code == ErrorCode::INVALID_ARGUMENT);
+    CHECK(res.code == ErrorCode::UNSUPPORTED_TOOL);
+}
+
+TEST_CASE("m1_command_hardening_regressions") {
+    Scene s;
+    const auto outDir = std::filesystem::temp_directory_path() / "animpro_cmd_hardening_test";
+    std::filesystem::create_directories(outDir);
+    s.setExportDir(outDir.string());
+
+    // Embedded NUL byte rejected instead of truncating at '\0'
+    std::string nulCmd = R"({"commandId":"n1","tool":"get_scene_summary","arguments":{}})";
+    nulCmd.push_back('\0');
+    nulCmd += "GARBAGE";
+    auto nulRes = executeCommandJson(s, nulCmd);
+    CHECK_FALSE(nulRes.ok);
+    CHECK(nulRes.code == ErrorCode::INVALID_ARGUMENT);
+
+    // get_scene_summary.maxObjects strict integer + bounds (no clamping, no 32-bit wrap)
+    for (const char* badMax : {
+             "0", "-5", "201", "4294967297", "18446744073709551615", "1.5", R"("10")", "true"}) {
+        const std::string cmd =
+            std::string(R"({"commandId":"m1","tool":"get_scene_summary","arguments":{"maxObjects":)") +
+            badMax + "}}";
+        const auto res = executeCommandJson(s, cmd);
+        CHECK_FALSE(res.ok);
+        CHECK(res.code == ErrorCode::INVALID_ARGUMENT);
+    }
+    CHECK(executeCommandJson(s, R"({"commandId":"m_ok1","tool":"get_scene_summary","arguments":{"maxObjects":1}})").ok);
+    CHECK(executeCommandJson(s, R"({"commandId":"m_ok2","tool":"get_scene_summary","arguments":{"maxObjects":200}})").ok);
+
+    // save_or_export.convertYUpToZUp must be boolean regardless of format
+    auto badConvApro = executeCommandJson(
+        s, R"({"commandId":"cv1","tool":"save_or_export","arguments":{"format":"apro","filename":"should_not_exist.apro","convertYUpToZUp":"banana"}})");
+    CHECK_FALSE(badConvApro.ok);
+    CHECK(badConvApro.code == ErrorCode::INVALID_ARGUMENT);
+    CHECK_FALSE(std::filesystem::exists(outDir / "should_not_exist.apro"));
+
+    auto badConvGlb = executeCommandJson(
+        s, R"({"commandId":"cv2","tool":"save_or_export","arguments":{"format":"glb","convertYUpToZUp":"yes"}})");
+    CHECK_FALSE(badConvGlb.ok);
+    CHECK(badConvGlb.code == ErrorCode::INVALID_ARGUMENT);
+
+    // create_collection.parentCollectionId: null rejected (matches ToolCatalog & AGENTS.md)
+    auto badColNull = executeCommandJson(
+        s, R"({"commandId":"cpn","tool":"create_collection","arguments":{"name":"SubCol","parentCollectionId":null}})");
+    CHECK_FALSE(badColNull.ok);
+    CHECK(badColNull.code == ErrorCode::INVALID_ARGUMENT);
+
+    std::filesystem::remove_all(outDir);
 }

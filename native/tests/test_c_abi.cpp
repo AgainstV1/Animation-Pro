@@ -94,6 +94,36 @@ TEST_CASE("cli_e2e_json_and_jsonl_modes") {
     }
     CHECK(runCmd("\"" + cli + "\" --commands \"" + unsupportedBatch + "\" >/dev/null 2>&1") == 1);
 
+    // Pretty-printed single JSON object in .json succeeds (exit 0)
+    const std::string singleObjJson = (tmpDir / "single.json").string();
+    {
+        std::ofstream out(singleObjJson);
+        out << "{\n  \"commandId\": \"s1\",\n  \"source\": \"manual\",\n  \"tool\": \"get_scene_summary\",\n  \"arguments\": {}\n}\n";
+    }
+    CHECK(runCmd("\"" + cli + "\" --in \"" + outApro + "\" --commands \"" + singleObjJson + "\" >/dev/null 2>&1") == 0);
+
+    // JSONL line with embedded NUL byte fails cleanly (exit 1)
+    const std::string nulJsonl = (tmpDir / "nul.jsonl").string();
+    {
+        std::ofstream out(nulJsonl, std::ios::binary);
+        std::string line = R"({"commandId":"n1","tool":"get_scene_summary","arguments":{}})";
+        line.push_back('\0');
+        line += "GARBAGE\n";
+        out.write(line.data(), static_cast<std::streamsize>(line.size()));
+    }
+    CHECK(runCmd("\"" + cli + "\" --commands \"" + nulJsonl + "\" >/dev/null 2>&1") == 1);
+
+    // JSON array with embedded NUL byte fails cleanly (exit 2)
+    const std::string nulArrJson = (tmpDir / "nul_arr.json").string();
+    {
+        std::ofstream out(nulArrJson, std::ios::binary);
+        std::string payload = R"([{"commandId":"n2","tool":"get_scene_summary","arguments":{}}])";
+        payload.push_back('\0');
+        payload += "GARBAGE";
+        out.write(payload.data(), static_cast<std::streamsize>(payload.size()));
+    }
+    CHECK(runCmd("\"" + cli + "\" --commands \"" + nulArrJson + "\" >/dev/null 2>&1") == 2);
+
     // Missing --in and deferred CLI flag return exit 2
     CHECK(runCmd("\"" + cli + "\" --in \"/nonexistent.apro\" --summary >/dev/null 2>&1") == 2);
     CHECK(runCmd("\"" + cli + "\" --export-glb out.glb >/dev/null 2>&1") == 2);

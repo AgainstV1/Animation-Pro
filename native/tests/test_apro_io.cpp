@@ -115,3 +115,62 @@ TEST_CASE("apro_atomic_failure_preserves_existing") {
 
     fs::remove(target);
 }
+
+TEST_CASE("apro_embedded_nul_and_metadata_validation") {
+    Scene base;
+    REQUIRE(base.createNode(makeNode("obj_a", "A", ObjectType::Mesh)).ok);
+    REQUIRE(base.createNode(makeNode("obj_b", "B", ObjectType::Mesh)).ok);
+    const std::string validJson = base.toAproJson().dump();
+    const fs::path target = tempDir() / "meta_test.apro";
+
+    auto writeRaw = [&](const std::string& bytes) {
+        std::ofstream out(target, std::ios::binary | std::ios::trunc);
+        out.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+    };
+
+    // Embedded NUL byte (lone trailing '\0' and '\0' + garbage)
+    {
+        Scene dst;
+        std::string withNul = validJson;
+        withNul.push_back('\0');
+        writeRaw(withNul);
+        CHECK_FALSE(dst.loadApro(target.string()).ok);
+
+        withNul += "GARBAGE";
+        writeRaw(withNul);
+        CHECK_FALSE(dst.loadApro(target.string()).ok);
+    }
+
+    // Invalid startFrame / endFrame / nextId / nextMeshId
+    auto checkInvalidMeta = [&](auto mutate) {
+        nlohmann::json j = base.toAproJson();
+        mutate(j);
+        writeRaw(j.dump());
+        Scene dst;
+        const auto res = dst.loadApro(target.string());
+        CHECK_FALSE(res.ok);
+        CHECK(res.code == ErrorCode::INVALID_ARGUMENT);
+    };
+    checkInvalidMeta([](nlohmann::json& j) { j["startFrame"] = 240; j["endFrame"] = 10; });
+    checkInvalidMeta([](nlohmann::json& j) { j["startFrame"] = -100; });
+    checkInvalidMeta([](nlohmann::json& j) { j["startFrame"] = 50; j["endFrame"] = 50; });
+    checkInvalidMeta([](nlohmann::json& j) { j["startFrame"] = "bad"; });
+    checkInvalidMeta([](nlohmann::json& j) { j["endFrame"] = 0; });
+    checkInvalidMeta([](nlohmann::json& j) { j["nextId"] = -5; });
+    checkInvalidMeta([](nlohmann::json& j) { j["nextId"] = 0; });
+    checkInvalidMeta([](nlohmann::json& j) { j["nextMeshId"] = 0; });
+
+    // Duplicate selectedIds are deduplicated while preserving order
+    {
+        nlohmann::json j = base.toAproJson();
+        j["selectedIds"] = nlohmann::json::array({"obj_b", "obj_a", "obj_b", "obj_a"});
+        writeRaw(j.dump());
+        Scene dst;
+        REQUIRE(dst.loadApro(target.string()).ok);
+        REQUIRE(dst.selectedIds().size() == 2);
+        CHECK(dst.selectedIds()[0] == "obj_b");
+        CHECK(dst.selectedIds()[1] == "obj_a");
+    }
+
+    fs::remove(target);
+}

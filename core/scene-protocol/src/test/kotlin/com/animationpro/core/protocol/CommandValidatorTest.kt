@@ -299,6 +299,44 @@ class CommandValidatorTest {
         assertValidJson("""{"commandId":"c1","tool":"save_or_export","arguments":{"format":"apro","filename":"my_scene-v1.0.apro"}}""")
     }
 
+    @Test
+    fun rejectsDeeplyNestedJsonWithoutStackOverflowAndAllowsBracketsInStrings() {
+        val deepArray =
+            """{"commandId":"c1","tool":"set_transform","arguments":{"objectId":"o1","location":""" +
+                "[".repeat(4000) + "1" + "]".repeat(4000) + "}}"
+        assertInvalidJson(deepArray, ErrorCode.INVALID_ARGUMENT)
+
+        val deepObject =
+            """{"commandId":"c1","tool":"get_scene_summary","arguments":""" +
+                """{"a":""" .repeat(70) + "1" + "}".repeat(70) + "}"
+        assertInvalidJson(deepObject, ErrorCode.INVALID_ARGUMENT)
+
+        // Brackets & escaped quotes inside a string literal must not trip nesting guard
+        val bracketsInString =
+            """{"commandId":"c1","tool":"add_primitive","arguments":{"primitive":"text_3d","text":"\\\"${"[".repeat(120)}${"]".repeat(120)}\\\""}}"""
+        assertValidJson(bracketsInString)
+    }
+
+    @Test
+    fun rejectsUntrimmedIds() {
+        assertInvalidJson(
+            """{"commandId":" c1","tool":"get_scene_summary","arguments":{}}""",
+            ErrorCode.INVALID_ARGUMENT,
+        )
+        assertInvalidJson(
+            """{"commandId":"c1 ","tool":"get_scene_summary","arguments":{}}""",
+            ErrorCode.INVALID_ARGUMENT,
+        )
+        assertInvalidJson(
+            """{"commandId":"c1","tool":"delete_object","arguments":{"objectId":" obj_1 "}}""",
+            ErrorCode.INVALID_ARGUMENT,
+        )
+        assertInvalidJson(
+            """{"commandId":"c1","batchId":" b1 ","tool":"get_scene_summary","arguments":{}}""",
+            ErrorCode.INVALID_ARGUMENT,
+        )
+    }
+
     private fun assertValidJson(raw: String) {
         val res = CommandValidator.validateJson(raw)
         assertThat(res).isInstanceOf(ValidationResult.Valid::class.java)

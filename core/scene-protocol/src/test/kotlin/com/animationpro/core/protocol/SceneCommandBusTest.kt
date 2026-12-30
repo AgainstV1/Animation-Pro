@@ -13,6 +13,8 @@ class SceneCommandBusTest {
         var state: String = "init"
         val executedCommands = mutableListOf<String>()
         var failNextWith: ErrorCode? = null
+        var restoreShouldSucceed: Boolean = true
+        var restoreException: RuntimeException? = null
 
         override fun execute(command: SceneCommand): CommandResult {
             executedCommands += command.commandId
@@ -29,6 +31,8 @@ class SceneCommandBusTest {
         override fun captureCheckpoint(): EngineCheckpoint = EngineCheckpoint(state)
 
         override fun restoreCheckpoint(checkpoint: EngineCheckpoint): Boolean {
+            restoreException?.let { throw it }
+            if (!restoreShouldSucceed) return false
             state = checkpoint.payload
             return true
         }
@@ -124,5 +128,102 @@ class SceneCommandBusTest {
         val emptyUndo = bus.dispatchJson("""{"commandId":"u4","tool":"undo_last","arguments":{"steps":1}}""")
         assertThat(emptyUndo.ok).isFalse()
         assertThat(emptyUndo.code).isEqualTo(ErrorCode.NOT_FOUND)
+    }
+
+    @Test
+    fun restoreCheckpointFailureAndThrowLeaveHistoryIntact() {
+        val backend = FakeBackend()
+        val bus = SceneCommandBus(backend)
+
+        // Build 3 mutations: s1 (no batch), s2 & s3 (batch "bt1")
+        assertThat(
+            bus.dispatch(
+                SceneCommand("s1", tool = "create_collection", arguments = buildJsonObject { put("name", "C1") }),
+            ).ok,
+        ).isTrue()
+        assertThat(
+            bus.dispatch(
+                SceneCommand("s2", batchId = "bt1", tool = "create_collection", arguments = buildJsonObject { put("name", "C2") }),
+            ).ok,
+        ).isTrue()
+        assertThat(
+            bus.dispatch(
+                SceneCommand("s3", batchId = "bt1", tool = "create_collection", arguments = buildJsonObject { put("name", "C3") }),
+            ).ok,
+        ).isTrue()
+        assertThat(bus.history.undoSize).isEqualTo(3)
+        assertThat(bus.history.redoSize).isEqualTo(0)
+
+        // 1. undo_last(steps) restore returns false -> stack untouched
+        backend.restoreShouldSucceed = false
+        val undoFail = bus.dispatchJson("""{"commandId":"uf1","tool":"undo_last","arguments":{"steps":1}}""")
+        assertThat(undoFail.ok).isFalse()
+        assertThat(undoFail.code).isEqualTo(ErrorCode.IO_ERROR)
+        assertThat(backend.state).isEqualTo("init->s1->s2->s3")
+        assertThat(bus.history.undoSize).isEqualTo(3)
+        assertThat(bus.history.redoSize).isEqualTo(0)
+
+        // 2. undo_last(batchId) restore returns false -> stack untouched
+        val batchFail = bus.dispatchJson("""{"commandId":"ubf1","tool":"undo_last","arguments":{"batchId":"bt1"}}""")
+        assertThat(batchFail.ok).isFalse()
+        assertThat(batchFail.code).isEqualTo(ErrorCode.IO_ERROR)
+        assertThat(backend.state).isEqualTo("init->s1->s2->s3")
+        assertThat(bus.history.undoSize).isEqualTo(3)
+        assertThat(bus.history.redoSize).isEqualTo(0)
+
+        // 3. undo_last(steps) restore throws -> caught as IO_ERROR, stack untouched
+        backend.restoreShouldSucceed = true
+        backend.restoreException = RuntimeException("restore boom")
+        val undoThrow = bus.dispatchJson("""{"commandId":"ut1","tool":"undo_last","arguments":{"steps":1}}""")
+        assertThat(undoThrow.ok).isFalse()
+        assertThat(undoThrow.code).isEqualTo(ErrorCode.IO_ERROR)
+        assertThat(backend.state).isEqualTo("init->s1->s2->s3")
+        assertThat(bus.history.undoSize).isEqualTo(3)
+        assertThat(bus.history.redoSize).isEqualTo(0)
+
+        // 4. undo_last(batchId) restore throws -> caught as IO_ERROR, stack untouched
+        val batchThrow = bus.dispatchJson("""{"commandId":"ubt1","tool":"undo_last","arguments":{"batchId":"bt1"}}""")
+        assertThat(batchThrow.ok).isFalse()
+        assertThat(batchThrow.code).isEqualTo(ErrorCode.IO_ERROR)
+        assertThat(backend.state).isEqualTo("init->s1->s2->s3")
+        assertThat(bus.history.undoSize).isEqualTo(3)
+        assertThat(bus.history.redoSize).isEqualTo(0)
+
+        // Recover and actually undo 1 step so redo stack has 1 item
+        backend.restoreException = null
+        assertThat(bus.dispatchJson("""{"commandId":"u_ok","tool":"undo_last","arguments":{"steps":1}}""").ok).isTrue()
+        assertThat(backend.state).isEqualTo("init->s1->s2")
+        assertThat(bus.history.undoSize).isEqualTo(2)
+        assertThat(bus.history.redoSize).isEqualTo(1)
+
+        // 5. redo restore returns false -> stack untouched
+        backend.restoreShouldSucceed = false
+        val redoFail = bus.redo(1, "rf1")
+        assertThat(redoFail.ok).isFalse()
+        assertThat(redoFail.code).isEqualTo(ErrorCode.IO_ERROR)
+        assertThat(backend.state).isEqualTo("init->s1->s2")
+        assertThat(bus.history.undoSize).isEqualTo(2)
+        assertThat(bus.history.redoSize).isEqualTo(1)
+
+        // 6. redo restore throws -> caught as IO_ERROR, stack untouched
+        backend.restoreShouldSucceed = true
+        backend.restoreException = RuntimeException("redo boom")
+        val redoThrow = bus.redo(1, "rt1")
+        assertThat(redoThrow.ok).isFalse()
+        assertThat(redoThrow.code).isEqualTo(ErrorCode.IO_ERROR)
+        assertThat(backend.state).isEqualTo("init->s1->s2")
+        assertThat(bus.history.undoSize).isEqualTo(2)
+        assertThat(bus.history.redoSize).isEqualTo(1)
+
+        // Recover and verify subsequent redo & batch undo work cleanly
+        backend.restoreException = null
+        val redoOk = bus.redo(5, "r_ok")
+        assertThat(redoOk.ok).isTrue()
+        assertThat(redoOk.message).contains("1 step(s)")
+        assertThat(backend.state).isEqualTo("init->s1->s2->s3")
+        assertThat(bus.dispatchJson("""{"commandId":"ub_ok","tool":"undo_last","arguments":{"batchId":"bt1"}}""").ok).isTrue()
+        assertThat(backend.state).isEqualTo("init->s1")
+        assertThat(bus.history.undoSize).isEqualTo(1)
+        assertThat(bus.history.redoSize).isEqualTo(2)
     }
 }

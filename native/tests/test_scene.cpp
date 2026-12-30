@@ -171,3 +171,31 @@ TEST_CASE("search_filter_selection_duplicate_and_delete") {
         [](const std::string& w) { return w.find("NO_ACTIVE_CAMERA") != std::string::npos; });
     CHECK(hasNoCam);
 }
+
+TEST_CASE("collision_naming_caps_at_64_bytes_and_preserves_utf8") {
+    Scene s;
+    const std::string longName(64, 'X');
+    REQUIRE(s.createNode(makeNode("obj_long", longName, ObjectType::Mesh)).ok);
+
+    auto dup = s.duplicateObject("obj_long");
+    REQUIRE(dup.ok);
+    const std::string dupId = dup.data["objectId"].get<std::string>();
+    const std::string dupName = dup.data["name"].get<std::string>();
+    CHECK(dupName.size() == 64);
+    CHECK(dupName == std::string(60, 'X') + ".001");
+
+    // Generated name must pass set_object_flags validation without error
+    auto renameRes = s.setObjectFlags(dupId, FlagsUpdate{dupName, std::nullopt, std::nullopt, std::nullopt, std::nullopt});
+    REQUIRE(renameRes.ok);
+    CHECK(renameRes.data["name"].get<std::string>() == dupName);
+
+    // UTF-8 multi-byte boundary safety: 32 x "é" (0xC3 0xA9, 64 bytes)
+    std::string utf8Name;
+    for (int i = 0; i < 32; ++i) utf8Name += "\xC3\xA9";
+    REQUIRE(utf8Name.size() == 64);
+    const std::string u = makeUniqueName(utf8Name, {utf8Name});
+    CHECK(u.size() <= 64);
+    CHECK(u.substr(u.size() - 4) == ".001");
+    // Must not leave a dangling UTF-8 lead byte before ".001"
+    CHECK((static_cast<unsigned char>(u[u.size() - 5]) & 0xC0) != 0xC0);
+}

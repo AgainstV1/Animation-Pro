@@ -88,7 +88,7 @@ int main(int argc, char** argv) {
     bool anyCommandFailed = false;
 
     if (!commandsPath.empty()) {
-        std::ifstream in(commandsPath);
+        std::ifstream in(commandsPath, std::ios::binary);
         if (!in.is_open()) {
             std::cerr << "Error: Cannot open --commands file '" << commandsPath << "'\n";
             return 2;
@@ -98,36 +98,61 @@ int main(int argc, char** argv) {
         const std::string content = ss.str();
 
         bool jsonlMode = hasJsonlExtension(commandsPath);
+        bool handledSingleObject = false;
         if (!jsonlMode) {
             const auto firstNonWs = content.find_first_not_of(" \t\r\n");
-            if (firstNonWs != std::string::npos && content[firstNonWs] != '[') {
+            if (firstNonWs != std::string::npos && content[firstNonWs] == '{') {
+                if (content.find('\0') == std::string::npos) {
+                    const nlohmann::json single =
+                        nlohmann::json::parse(content.begin(), content.end(), nullptr, /*allow_exceptions=*/false);
+                    if (!single.is_discarded() && single.is_object()) {
+                        const auto res = animpro::scene::executeCommandJson(scene, content);
+                        if (!res.ok) anyCommandFailed = true;
+                        std::cout << res.toJson().dump(2) << "\n";
+                        handledSingleObject = true;
+                    } else {
+                        jsonlMode = true;
+                    }
+                } else {
+                    // Fall through to JSONL mode so executeCommandJson emits structured INVALID_ARGUMENT.
+                    jsonlMode = true;
+                }
+            } else if (firstNonWs != std::string::npos && content[firstNonWs] != '[') {
                 jsonlMode = true;
             }
         }
 
-        if (jsonlMode) {
-            std::istringstream lines(content);
-            std::string line;
-            while (std::getline(lines, line)) {
-                const auto first = line.find_first_not_of(" \t\r\n");
-                if (first == std::string::npos) continue;
-                const auto res = animpro::scene::executeCommandJson(scene, line);
-                if (!res.ok) anyCommandFailed = true;
-                std::cout << res.toJson().dump() << "\n";
+        if (!handledSingleObject) {
+            if (jsonlMode) {
+                std::istringstream lines(content);
+                std::string line;
+                // std::getline preserves embedded '\0' bytes, allowing executeCommandJson to reject them.
+                while (std::getline(lines, line)) {
+                    const auto first = line.find_first_not_of(" \t\r\n");
+                    if (first == std::string::npos) continue;
+                    const auto res = animpro::scene::executeCommandJson(scene, line);
+                    if (!res.ok) anyCommandFailed = true;
+                    std::cout << res.toJson().dump() << "\n";
+                }
+            } else {
+                if (content.find('\0') != std::string::npos) {
+                    std::cerr << "Error: --commands file '" << commandsPath << "' contains embedded NUL byte\n";
+                    return 2;
+                }
+                const nlohmann::json arr =
+                    nlohmann::json::parse(content.begin(), content.end(), nullptr, /*allow_exceptions=*/false);
+                if (arr.is_discarded() || !arr.is_array()) {
+                    std::cerr << "Error: Malformed JSON command array in '" << commandsPath << "'\n";
+                    return 2;
+                }
+                nlohmann::json results = nlohmann::json::array();
+                for (const auto& cmd : arr) {
+                    const auto res = animpro::scene::executeCommandJson(scene, cmd.dump());
+                    if (!res.ok) anyCommandFailed = true;
+                    results.push_back(res.toJson());
+                }
+                std::cout << results.dump(2) << "\n";
             }
-        } else {
-            const nlohmann::json arr = nlohmann::json::parse(content, nullptr, /*allow_exceptions=*/false);
-            if (arr.is_discarded() || !arr.is_array()) {
-                std::cerr << "Error: Malformed JSON command array in '" << commandsPath << "'\n";
-                return 2;
-            }
-            nlohmann::json results = nlohmann::json::array();
-            for (const auto& cmd : arr) {
-                const auto res = animpro::scene::executeCommandJson(scene, cmd.dump());
-                if (!res.ok) anyCommandFailed = true;
-                results.push_back(res.toJson());
-            }
-            std::cout << results.dump(2) << "\n";
         }
     }
 

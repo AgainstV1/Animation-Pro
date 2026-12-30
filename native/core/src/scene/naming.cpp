@@ -69,6 +69,18 @@ static std::string stripDotSuffix(const std::string& s) {
     return s;
 }
 
+static constexpr std::size_t kMaxUniqueNameLen = 64;
+
+static std::string truncateUtf8(const std::string& s, std::size_t maxBytes) {
+    if (s.size() <= maxBytes) return s;
+    std::size_t end = maxBytes;
+    // Step back over UTF-8 continuation bytes (10xxxxxx) to avoid splitting a code point.
+    while (end > 0 && (static_cast<unsigned char>(s[end]) & 0xC0) == 0x80) {
+        --end;
+    }
+    return s.substr(0, end);
+}
+
 std::string makeUniqueName(
     const std::string& desired,
     const std::unordered_set<std::string>& existingNames,
@@ -80,12 +92,17 @@ std::string makeUniqueName(
     const std::string stem = stripDotSuffix(base);
     char suffixBuf[16];
     for (int n = 1; n <= 99999; ++n) {
-        std::snprintf(suffixBuf, sizeof(suffixBuf), ".%03d", n);
-        std::string candidate = stem + suffixBuf;
+        const int suffixLen = std::snprintf(suffixBuf, sizeof(suffixBuf), ".%03d", n);
+        const std::size_t maxStemLen =
+            (suffixLen > 0 && static_cast<std::size_t>(suffixLen) < kMaxUniqueNameLen)
+                ? (kMaxUniqueNameLen - static_cast<std::size_t>(suffixLen))
+                : 0;
+        const std::string candidate = truncateUtf8(stem, maxStemLen) + suffixBuf;
         if (excludeSelf && candidate == *excludeSelf) return candidate;
         if (existingNames.find(candidate) == existingNames.end()) return candidate;
     }
-    return base + ".99999";
+    const std::string fallbackSuffix = ".99999";
+    return truncateUtf8(stem, kMaxUniqueNameLen - fallbackSuffix.size()) + fallbackSuffix;
 }
 
 bool sanitizeExportFilename(const std::string& filename, std::string* errorOut) {

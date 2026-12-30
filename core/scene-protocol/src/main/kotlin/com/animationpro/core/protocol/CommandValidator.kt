@@ -72,7 +72,15 @@ object CommandValidator {
 
     private val nonEmptyTrimmedNames = setOf("name", "text")
 
+    private const val MAX_JSON_NESTING_DEPTH = 64
+
     fun validateJson(rawJson: String): ValidationResult {
+        if (exceedsMaxJsonDepth(rawJson)) {
+            return invalid(
+                "", "", ErrorCode.INVALID_ARGUMENT,
+                "JSON nesting depth exceeds maximum of $MAX_JSON_NESTING_DEPTH",
+            )
+        }
         val root = try {
             strictJson.parseToJsonElement(rawJson)
         } catch (e: Exception) {
@@ -728,7 +736,40 @@ object CommandValidator {
         if (value.length > 64) {
             return "Field '$fieldName' length ${value.length} exceeds max 64"
         }
+        if (trimmed.length != value.length) {
+            return "Field '$fieldName' must not have leading or trailing whitespace"
+        }
         return null
+    }
+
+    private fun exceedsMaxJsonDepth(rawJson: String, maxDepth: Int = MAX_JSON_NESTING_DEPTH): Boolean {
+        var depth = 0
+        var inString = false
+        var escaped = false
+        for (i in 0 until rawJson.length) {
+            val c = rawJson[i]
+            if (inString) {
+                if (escaped) {
+                    escaped = false
+                } else if (c == '\\') {
+                    escaped = true
+                } else if (c == '"') {
+                    inString = false
+                }
+                continue
+            }
+            when (c) {
+                '"' -> inString = true
+                '{', '[' -> {
+                    depth++
+                    if (depth > maxDepth) return true
+                }
+                '}', ']' -> {
+                    if (depth > 0) depth--
+                }
+            }
+        }
+        return false
     }
 
     private fun hasControlChars(s: String): Boolean = s.any { it.code in 0..0x1F || it.code == 0x7F }
