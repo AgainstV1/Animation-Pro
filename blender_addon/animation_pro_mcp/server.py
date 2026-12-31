@@ -55,6 +55,7 @@ TRAFFIC_LOG_MAX = 200
 class _QuietThreadingHTTPServer(http.server.ThreadingHTTPServer):
     allow_reuse_address = True
     daemon_threads = True
+    request_queue_size = 128
 
 
 class McpHttpServer:
