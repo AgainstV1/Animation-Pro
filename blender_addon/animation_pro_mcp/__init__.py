@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import os
+import traceback
 from pathlib import Path
 from typing import Any
 
@@ -14,7 +16,7 @@ from .server import McpHttpServer
 bl_info = {
     "name": "Animation Pro MCP Server",
     "author": "Animation Pro Team",
-    "version": (1, 0, 0),
+    "version": (1, 1, 0),
     "blender": (5, 3, 1),
     "location": "In-App Background Service (HTTP /mcp)",
     "description": "Embedded MCP 2026-07-28 Streamable HTTP server exposing all Blender 5.3.1 tools.",
@@ -23,6 +25,7 @@ bl_info = {
 
 logger = logging.getLogger("animation_pro_mcp")
 
+STATUS_FILENAME = "animation_pro_mcp_status.json"
 _server: McpHttpServer | None = None
 _dispatcher: MainThreadDispatcher | None = None
 
@@ -38,13 +41,33 @@ def _resolve_blender_config_path() -> Path | None:
         candidate = user_resource / DEFAULT_CONFIG_FILENAME
         if candidate.is_file():
             return candidate
-        # Android filesDir parent fallback
         parent_candidate = user_resource.parent / DEFAULT_CONFIG_FILENAME
         if parent_candidate.is_file():
             return parent_candidate
     except Exception:
         pass
     return None
+
+
+def _write_status(status: str, *, host: str = "", port: int = 0, error: str = "") -> None:
+    """Persist startup status next to the config file so the Android UI can display real errors."""
+    try:
+        cfg_path = _resolve_blender_config_path()
+        base_dir = cfg_path.parent if cfg_path is not None else Path.home()
+        base_dir.mkdir(parents=True, exist_ok=True)
+        status_path = base_dir / STATUS_FILENAME
+        payload = {
+            "status": status,
+            "host": host,
+            "port": port,
+            "pid": os.getpid(),
+            "error": error[:1000],
+        }
+        tmp_path = base_dir / f".{STATUS_FILENAME}.tmp"
+        tmp_path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+        os.replace(tmp_path, status_path)
+    except Exception:
+        pass
 
 
 def get_server() -> McpHttpServer | None:
@@ -63,10 +86,16 @@ def start_server(config: McpConfig | None = None) -> McpHttpServer:
         max_queue_size=cfg.max_queue_size,
         default_timeout_sec=cfg.dispatch_timeout_sec,
     )
-    _dispatcher.start_timer()
+    try:
+        _dispatcher.start_timer()
+    except Exception as exc:
+        logger.warning("Timer pump registration deferred: %s", exc)
     _server = McpHttpServer(cfg, dispatcher=_dispatcher)
     host, port = _server.start()
-    logger.info("Animation Pro MCP server listening on http://%s:%d/mcp", host, port)
+    _write_status("running", host=host, port=port)
+    msg = f"Animation Pro MCP server listening on http://{host}:{port}/mcp"
+    logger.info(msg)
+    print(f"[animation_pro_mcp] {msg}", flush=True)
     return _server
 
 
@@ -79,6 +108,7 @@ def stop_server() -> None:
     if _dispatcher is not None:
         _dispatcher.stop_timer()
         _dispatcher = None
+    _write_status("stopped")
 
 
 def register() -> None:
@@ -88,7 +118,10 @@ def register() -> None:
     try:
         start_server()
     except Exception as exc:
+        tb = traceback.format_exc()
+        _write_status("error", error=f"{type(exc).__name__}: {exc}\n{tb[-600:]}")
         logger.exception("Failed to start Animation Pro MCP server: %s", exc)
+        print(f"[animation_pro_mcp] ERROR: {exc}", flush=True)
 
 
 def unregister() -> None:

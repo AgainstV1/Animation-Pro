@@ -33,8 +33,32 @@ public final class McpConfigStore {
 
     private static final String TAG = "AnimationProMcp";
     public static final String CONFIG_FILENAME = "animation_pro_mcp_config.json";
+    public static final String STATUS_FILENAME = "animation_pro_mcp_status.json";
     public static final String OUTPUT_DIR_NAME = "animation_pro_output";
     public static final int DEFAULT_PORT = 9876;
+
+    @Nullable
+    public static String readAddonStatusError(@NonNull Context context) {
+        File file = new File(context.getFilesDir(), STATUS_FILENAME);
+        if (!file.isFile()) {
+            return null;
+        }
+        try (FileInputStream fis = new FileInputStream(file);
+             BufferedReader br = new BufferedReader(new InputStreamReader(fis, StandardCharsets.UTF_8))) {
+            StringBuilder sb = new StringBuilder();
+            String line;
+            while ((line = br.readLine()) != null) {
+                sb.append(line).append('\n');
+            }
+            JSONObject obj = new JSONObject(sb.toString());
+            if ("error".equalsIgnoreCase(obj.optString("status"))) {
+                String err = obj.optString("error", "").trim();
+                return err.isEmpty() ? "Python addon failed to start." : err;
+            }
+        } catch (Exception ignored) {
+        }
+        return null;
+    }
 
     public static final class Config {
         public String host = "127.0.0.1";

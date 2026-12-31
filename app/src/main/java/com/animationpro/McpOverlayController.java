@@ -39,14 +39,9 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 /**
- * Floating draggable MCP pill rendered in its own {@code TYPE_APPLICATION_PANEL} window
- * via {@link WindowManager}.
- *
- * <p>Why not {@code addContentView()}? {@code NativeActivity} calls {@code takeSurface()}
- * and hands its Vulkan {@code ANativeWindow} directly to {@code libblender.so}, which on
- * many Android devices composites above/replaces the Activity's Java view hierarchy.
- * A {@code TYPE_APPLICATION_PANEL} window gets its own SurfaceFlinger layer guaranteed
- * above Blender's Vulkan surface while requiring ZERO overlay permissions.</p>
+ * Floating draggable MCP pill in its own {@code TYPE_APPLICATION_PANEL} WindowManager window,
+ * so SurfaceFlinger always draws it above {@code NativeActivity}'s Vulkan surface without any
+ * overlay permissions.
  */
 public final class McpOverlayController {
 
@@ -88,7 +83,7 @@ public final class McpOverlayController {
         mWindowManager = (WindowManager) activity.getSystemService(Context.WINDOW_SERVICE);
     }
 
-    /** Create the floating pill view and schedule attaching it above Blender's Vulkan surface. */
+    /** Create the floating pill view and attach it cleanly above Blender's Vulkan surface. */
     public void attach(@SuppressWarnings("unused") @Nullable View unusedContainer) {
         if (mPillView == null) {
             mPillView = buildPillView();
@@ -100,9 +95,10 @@ public final class McpOverlayController {
                             | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
                             | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
                     PixelFormat.TRANSLUCENT);
-            mWindowParams.gravity = Gravity.TOP | Gravity.END;
+            // Bottom-right right above Blender's "5.3.1" bar — never collides with status bar or header.
+            mWindowParams.gravity = Gravity.BOTTOM | Gravity.END;
             mWindowParams.x = dp(16);
-            mWindowParams.y = dp(64);
+            mWindowParams.y = dp(48);
             mWindowParams.setTitle("AnimationProMcpPill");
         }
 
@@ -144,7 +140,6 @@ public final class McpOverlayController {
             try {
                 mWindowManager.removeViewImmediate(mPillView);
             } catch (Exception ignored) {
-                // Already detached during Activity teardown.
             }
             mAttachedToWindow = false;
         }
@@ -163,7 +158,7 @@ public final class McpOverlayController {
         pillBg.setCornerRadius(dp(999));
         pillBg.setStroke(dp(2), Color.parseColor("#3B82F6"));
         pill.setBackground(pillBg);
-        pill.setPadding(dp(14), dp(10), dp(16), dp(10));
+        pill.setPadding(dp(14), dp(9), dp(16), dp(9));
 
         mPillDot = new View(mActivity);
         setDotColor(Color.parseColor("#EF4444"));
@@ -178,7 +173,7 @@ public final class McpOverlayController {
         mPillLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
         pill.addView(mPillLabel);
 
-        // Drag to reposition anywhere; tap to open MCP Server dialog.
+        // Drag to reposition anywhere; tap to open simple MCP dialog.
         pill.setOnTouchListener(new View.OnTouchListener() {
             private float downRawX;
             private float downRawY;
@@ -206,9 +201,9 @@ public final class McpOverlayController {
                             dragged = true;
                         }
                         if (dragged && mAttachedToWindow) {
-                            // Gravity is TOP | END, so dragging left increases x.
+                            // Gravity is BOTTOM | END.
                             mWindowParams.x = Math.max(0, startX - Math.round(dx));
-                            mWindowParams.y = Math.max(0, startY + Math.round(dy));
+                            mWindowParams.y = Math.max(0, startY - Math.round(dy));
                             try {
                                 mWindowManager.updateViewLayout(mPillView, mWindowParams);
                             } catch (Exception ignored) {
@@ -247,11 +242,11 @@ public final class McpOverlayController {
         if (mPillLabel == null || mPillDot == null) {
             return;
         }
-        String mode = cfg.lanEnabled ? "LAN " : "";
-        mPillLabel.setText("MCP " + mode + ":" + cfg.port);
         if (online) {
+            mPillLabel.setText(cfg.lanEnabled ? "MCP LAN ON" : "MCP ON");
             setDotColor(cfg.lanEnabled ? Color.parseColor("#F59E0B") : Color.parseColor("#22C55E"));
         } else {
+            mPillLabel.setText("MCP OFF");
             setDotColor(Color.parseColor("#EF4444"));
         }
     }
@@ -266,110 +261,117 @@ public final class McpOverlayController {
     private void showControlDialog() {
         final McpConfigStore.Config cfg = McpConfigStore.loadOrCreate(mActivity);
         final String lanIp = McpConfigStore.getDeviceLanIp();
-        final boolean[] revealToken = {false};
 
         ScrollView scroll = new ScrollView(mActivity);
         LinearLayout root = new LinearLayout(mActivity);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackgroundColor(Color.parseColor("#1E1E22"));
-        int pad = dp(18);
+        root.setBackgroundColor(Color.parseColor("#18181B"));
+        int pad = dp(20);
         root.setPadding(pad, pad, pad, pad);
         scroll.addView(root);
 
+        // Header
         TextView title = new TextView(mActivity);
-        title.setText("Animation Pro — MCP Server");
+        title.setText("MCP Server");
         title.setTextColor(Color.WHITE);
         title.setTypeface(Typeface.DEFAULT_BOLD);
-        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17);
+        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 19);
         root.addView(title);
 
+        // Real live status (or real Python error)
         TextView statusView = new TextView(mActivity);
-        statusView.setText("Checking http://127.0.0.1:" + cfg.port + "/health …");
+        statusView.setText("Checking MCP server…");
         statusView.setTextColor(Color.parseColor("#A1A1AA"));
         statusView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
         LinearLayout.LayoutParams statusLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        statusLp.topMargin = dp(8);
-        statusLp.bottomMargin = dp(12);
+        statusLp.topMargin = dp(4);
+        statusLp.bottomMargin = dp(14);
         root.addView(statusView, statusLp);
 
-        Runnable probeIntoDialog = () -> {
-            statusView.setText("Checking /health on port " + cfg.port + " …");
-            statusView.setTextColor(Color.parseColor("#A1A1AA"));
-            mExecutor.submit(() -> {
-                McpConfigStore.HealthResult res = McpConfigStore.probeHealth(cfg.port);
-                mLastHealthOk = res.ok;
-                mMainHandler.post(() -> {
-                    if (res.ok) {
-                        statusView.setText("● " + res.summary + " (queue: " + res.queueDepth + ")");
-                        statusView.setTextColor(Color.parseColor("#4ADE80"));
-                    } else {
-                        statusView.setText("● " + res.summary);
-                        statusView.setTextColor(Color.parseColor("#F87171"));
-                    }
-                    updatePillText(cfg, res.ok);
-                });
+        Runnable probe = () -> mExecutor.submit(() -> {
+            McpConfigStore.HealthResult res = McpConfigStore.probeHealth(cfg.port);
+            String pyErr = res.ok ? null : McpConfigStore.readAddonStatusError(mActivity);
+            mLastHealthOk = res.ok;
+            mMainHandler.post(() -> {
+                if (res.ok) {
+                    statusView.setText("● " + res.summary + " · port " + cfg.port);
+                    statusView.setTextColor(Color.parseColor("#4ADE80"));
+                } else if (pyErr != null) {
+                    statusView.setText("● Error: " + pyErr);
+                    statusView.setTextColor(Color.parseColor("#F87171"));
+                } else {
+                    statusView.setText("● Not responding on port " + cfg.port + " (tap Restart MCP)");
+                    statusView.setTextColor(Color.parseColor("#FBBF24"));
+                }
+                updatePillText(cfg, res.ok);
             });
-        };
-        probeIntoDialog.run();
-
-        addLabel(root, "ENDPOINT URL");
-        TextView urlView = makeMonoBox(cfg.endpointUrl(lanIp));
-        root.addView(urlView);
-
-        LinearLayout urlBtns = makeRow();
-        urlBtns.addView(makeSmallButton("Copy URL", () -> copyToClipboard("MCP Endpoint", urlView.getText().toString())));
-        urlBtns.addView(makeSmallButton("Copy curl test", () -> {
-            String cmd = "curl -X POST " + cfg.endpointUrl(lanIp)
-                    + " -H \"Authorization: Bearer " + cfg.bearerToken + "\""
-                    + " -H \"Content-Type: application/json\""
-                    + " -H \"MCP-Protocol-Version: 2026-07-28\""
-                    + " -d '{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\",\"params\":{\"includeAllBpy\":true}}'";
-            copyToClipboard("MCP curl test", cmd);
-        }));
-        urlBtns.addView(makeSmallButton("Check", probeIntoDialog));
-        root.addView(urlBtns);
-
-        addLabel(root, "BEARER TOKEN");
-        TextView tokenView = makeMonoBox(maskToken(cfg.bearerToken));
-        root.addView(tokenView);
-
-        LinearLayout tokenBtns = makeRow();
-        Button showBtn = makeSmallButton("Show", null);
-        showBtn.setOnClickListener(v -> {
-            revealToken[0] = !revealToken[0];
-            tokenView.setText(revealToken[0] ? cfg.bearerToken : maskToken(cfg.bearerToken));
-            showBtn.setText(revealToken[0] ? "Hide" : "Show");
         });
-        tokenBtns.addView(showBtn);
-        tokenBtns.addView(makeSmallButton("Copy Token", () -> copyToClipboard("MCP Bearer Token", cfg.bearerToken)));
-        tokenBtns.addView(makeSmallButton("Rotate", () -> {
-            cfg.bearerToken = McpConfigStore.generateToken();
-            McpConfigStore.saveAtomic(mActivity, cfg);
-            tokenView.setText(revealToken[0] ? cfg.bearerToken : maskToken(cfg.bearerToken));
-            toast("Token rotated. Tap Save & Restart to apply.");
-        }));
-        root.addView(tokenBtns);
+        probe.run();
 
+        // 3 big 1-tap action buttons
+        root.addView(makeActionButton("1. Copy MCP URL", cfg.endpointUrl(lanIp), "#2563EB", () ->
+                copyToClipboard("MCP URL", cfg.endpointUrl(lanIp))));
+
+        root.addView(makeActionButton("2. Copy Bearer Token", "Required by Gemini & AI agents", "#334155", () ->
+                copyToClipboard("MCP Token", cfg.bearerToken)));
+
+        String tunnelCmd = "cloudflared tunnel --url http://127.0.0.1:" + cfg.port;
+        root.addView(makeActionButton("3. Copy Cloud Tunnel Command", "For Gemini web (no PC needed)", "#334155", () ->
+                copyToClipboard("Tunnel command", tunnelCmd)));
+
+        // Single clean Wi-Fi / LAN switch (auto-saves immediately)
         Switch lanSwitch = new Switch(mActivity);
-        lanSwitch.setText("LAN Mode (expose on Wi-Fi 0.0.0.0)");
+        lanSwitch.setText("Allow Wi-Fi / LAN access" + (lanIp != null ? " (" + lanIp + ")" : ""));
         lanSwitch.setTextColor(Color.WHITE);
         lanSwitch.setChecked(cfg.lanEnabled);
         LinearLayout.LayoutParams swLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         swLp.topMargin = dp(12);
         root.addView(lanSwitch, swLp);
-
-        TextView lanHint = new TextView(mActivity);
-        lanHint.setText(lanIp != null ? "Tablet IP: " + lanIp : "Connect to Wi-Fi to see LAN IP");
-        lanHint.setTextColor(Color.parseColor("#FBBF24"));
-        lanHint.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
-        root.addView(lanHint);
-
         lanSwitch.setOnCheckedChangeListener((buttonView, isChecked) -> {
             cfg.lanEnabled = isChecked;
-            urlView.setText(cfg.endpointUrl(lanIp));
+            McpConfigStore.saveAtomic(mActivity, cfg);
+            toast("Saved. Tap Restart MCP to apply.");
         });
+
+        // Collapsible Advanced section (hidden by default for clean UX)
+        TextView advToggle = new TextView(mActivity);
+        advToggle.setText("Advanced ▸");
+        advToggle.setTextColor(Color.parseColor("#93C5FD"));
+        advToggle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        LinearLayout.LayoutParams advToggleLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        advToggleLp.topMargin = dp(14);
+        root.addView(advToggle, advToggleLp);
+
+        LinearLayout advBox = new LinearLayout(mActivity);
+        advBox.setOrientation(LinearLayout.VERTICAL);
+        advBox.setVisibility(View.GONE);
+        LinearLayout.LayoutParams advBoxLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        advBoxLp.topMargin = dp(8);
+        root.addView(advBox, advBoxLp);
+
+        advToggle.setOnClickListener(v -> {
+            boolean open = advBox.getVisibility() != View.VISIBLE;
+            advBox.setVisibility(open ? View.VISIBLE : View.GONE);
+            advToggle.setText(open ? "Advanced ▾" : "Advanced ▸");
+        });
+
+        TextView portLabel = new TextView(mActivity);
+        portLabel.setText("Port (default 9876)");
+        portLabel.setTextColor(Color.parseColor("#A1A1AA"));
+        portLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        advBox.addView(portLabel);
+
+        EditText portEdit = new EditText(mActivity);
+        portEdit.setInputType(InputType.TYPE_CLASS_NUMBER);
+        portEdit.setText(String.valueOf(cfg.port));
+        portEdit.setTextColor(Color.WHITE);
+        portEdit.setBackgroundColor(Color.parseColor("#27272A"));
+        portEdit.setPadding(dp(10), dp(8), dp(10), dp(8));
+        advBox.addView(portEdit);
 
         Switch pySwitch = new Switch(mActivity);
         pySwitch.setText("Allow python_exec tool (audited)");
@@ -378,62 +380,86 @@ public final class McpOverlayController {
         LinearLayout.LayoutParams pyLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         pyLp.topMargin = dp(8);
-        root.addView(pySwitch, pyLp);
+        advBox.addView(pySwitch, pyLp);
 
-        addLabel(root, "PORT (1024–65535)");
-        EditText portEdit = new EditText(mActivity);
-        portEdit.setInputType(InputType.TYPE_CLASS_NUMBER);
-        portEdit.setText(String.valueOf(cfg.port));
-        portEdit.setTextColor(Color.WHITE);
-        portEdit.setBackgroundColor(Color.parseColor("#2B2B31"));
-        portEdit.setPadding(dp(10), dp(8), dp(10), dp(8));
-        root.addView(portEdit);
+        LinearLayout row = new LinearLayout(mActivity);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams rowLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        rowLp.topMargin = dp(8);
+        advBox.addView(row, rowLp);
 
-        LinearLayout svcRow = makeRow();
-        svcRow.addView(makeSmallButton("Start Keep-Alive", () -> {
+        row.addView(makeSmallButton("Keep-Alive", () -> {
             try {
                 McpForegroundService.Companion.start(mActivity, cfg.bindHost(), cfg.port, cfg.lanEnabled);
-                toast("MCP foreground service started");
+                toast("Keep-alive service started");
             } catch (Exception e) {
-                toast("Service error: " + e.getMessage());
+                toast("Error: " + e.getMessage());
             }
         }));
-        svcRow.addView(makeSmallButton("Stop Keep-Alive", () -> {
-            try {
-                McpForegroundService.Companion.stop(mActivity);
-                toast("MCP foreground service stopped");
-            } catch (Exception e) {
-                toast("Service error: " + e.getMessage());
-            }
+        row.addView(makeSmallButton("Rotate Token", () -> {
+            cfg.bearerToken = McpConfigStore.generateToken();
+            McpConfigStore.saveAtomic(mActivity, cfg);
+            toast("Token rotated. Tap Restart MCP.");
         }));
-        root.addView(svcRow);
-
-        TextView note = new TextView(mActivity);
-        note.setText("Tip: drag the MCP pill anywhere on screen. Changes to Port, LAN, Token, or python_exec require Save & Restart so Blender reloads config.");
-        note.setTextColor(Color.parseColor("#8A8A93"));
-        note.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
-        LinearLayout.LayoutParams noteLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        noteLp.topMargin = dp(10);
-        root.addView(note, noteLp);
+        row.addView(makeSmallButton("Copy curl", () -> {
+            String cmd = "curl -X POST " + cfg.endpointUrl(lanIp)
+                    + " -H \"Authorization: Bearer " + cfg.bearerToken + "\""
+                    + " -H \"Content-Type: application/json\""
+                    + " -H \"MCP-Protocol-Version: 2026-07-28\""
+                    + " -d '{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\",\"params\":{\"includeAllBpy\":true}}'";
+            copyToClipboard("curl test", cmd);
+        }));
 
         new AlertDialog.Builder(mActivity, android.R.style.Theme_DeviceDefault_Dialog_Alert)
                 .setView(scroll)
-                .setPositiveButton("Save & Restart", (d, w) -> {
-                    applyConfigFromUi(cfg, portEdit, lanSwitch, pySwitch);
+                .setPositiveButton("Restart MCP", (d, w) -> {
+                    saveAdvanced(cfg, portEdit, lanSwitch, pySwitch);
                     restartApp();
                 })
-                .setNeutralButton("Save", (d, w) -> {
-                    applyConfigFromUi(cfg, portEdit, lanSwitch, pySwitch);
-                    updatePillText(cfg, mLastHealthOk);
-                    toast("Saved. Tap Save & Restart to reload Blender MCP.");
-                })
-                .setNegativeButton("Close", null)
+                .setNeutralButton("Check Now", (d, w) -> probe.run())
+                .setNegativeButton("Done", (d, w) -> saveAdvanced(cfg, portEdit, lanSwitch, pySwitch))
                 .create()
                 .show();
     }
 
-    private void applyConfigFromUi(
+    private View makeActionButton(
+            @NonNull String heading,
+            @NonNull String subtitle,
+            @NonNull String bgHex,
+            @NonNull Runnable onClick) {
+        LinearLayout box = new LinearLayout(mActivity);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setClickable(true);
+        box.setFocusable(true);
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(Color.parseColor(bgHex));
+        bg.setCornerRadius(dp(12));
+        box.setBackground(bg);
+        box.setPadding(dp(14), dp(12), dp(14), dp(12));
+
+        TextView h = new TextView(mActivity);
+        h.setText(heading);
+        h.setTextColor(Color.WHITE);
+        h.setTypeface(Typeface.DEFAULT_BOLD);
+        h.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        box.addView(h);
+
+        TextView s = new TextView(mActivity);
+        s.setText(subtitle);
+        s.setTextColor(Color.parseColor("#CBD5E1"));
+        s.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        box.addView(s);
+
+        box.setOnClickListener(v -> onClick.run());
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.bottomMargin = dp(8);
+        box.setLayoutParams(lp);
+        return box;
+    }
+
+    private void saveAdvanced(
             @NonNull McpConfigStore.Config cfg,
             @NonNull EditText portEdit,
             @NonNull Switch lanSwitch,
@@ -458,42 +484,7 @@ public final class McpOverlayController {
         Runtime.getRuntime().exit(0);
     }
 
-    private void addLabel(@NonNull LinearLayout parent, @NonNull String text) {
-        TextView tv = new TextView(mActivity);
-        tv.setText(text);
-        tv.setTextColor(Color.parseColor("#9CA3AF"));
-        tv.setTypeface(Typeface.DEFAULT_BOLD);
-        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10);
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        lp.topMargin = dp(10);
-        lp.bottomMargin = dp(3);
-        parent.addView(tv, lp);
-    }
-
-    private TextView makeMonoBox(@NonNull String text) {
-        TextView tv = new TextView(mActivity);
-        tv.setText(text);
-        tv.setTextColor(Color.WHITE);
-        tv.setTypeface(Typeface.MONOSPACE);
-        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
-        tv.setBackgroundColor(Color.parseColor("#141417"));
-        tv.setPadding(dp(10), dp(8), dp(10), dp(8));
-        tv.setTextIsSelectable(true);
-        return tv;
-    }
-
-    private LinearLayout makeRow() {
-        LinearLayout row = new LinearLayout(mActivity);
-        row.setOrientation(LinearLayout.HORIZONTAL);
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        lp.topMargin = dp(6);
-        row.setLayoutParams(lp);
-        return row;
-    }
-
-    private Button makeSmallButton(@NonNull String label, @Nullable Runnable onClick) {
+    private Button makeSmallButton(@NonNull String label, @NonNull Runnable onClick) {
         Button btn = new Button(mActivity);
         btn.setText(label);
         btn.setAllCaps(false);
@@ -502,17 +493,8 @@ public final class McpOverlayController {
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         lp.rightMargin = dp(6);
         btn.setLayoutParams(lp);
-        if (onClick != null) {
-            btn.setOnClickListener(v -> onClick.run());
-        }
+        btn.setOnClickListener(v -> onClick.run());
         return btn;
-    }
-
-    private String maskToken(@NonNull String token) {
-        if (token.length() <= 6) {
-            return "••••••";
-        }
-        return "••••••••••••" + token.substring(token.length() - 4);
     }
 
     private void copyToClipboard(@NonNull String label, @NonNull String text) {

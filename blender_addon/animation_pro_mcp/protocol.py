@@ -201,8 +201,19 @@ def validate_host_header(
     hostname = _strip_host_port(host_header)
     if not hostname:
         return False
+    tunnel_suffixes = (
+        ".local",
+        ".trycloudflare.com",
+        ".ngrok-free.app",
+        ".ngrok-free.dev",
+        ".ngrok.io",
+        ".ts.net",
+        ".loca.lt",
+    )
+    if hostname.endswith(tunnel_suffixes):
+        return True
     if lan_enabled:
-        # In LAN mode accept loopback, IP literals, .local, or standard HTTPS tunnel hosts.
+        # In LAN mode accept loopback, IP literals, or bound host matches.
         if hostname in {"localhost", "127.0.0.1", "::1"}:
             return True
         if bound_host not in {"0.0.0.0", "::"} and hostname == _strip_host_port(bound_host):
@@ -211,17 +222,8 @@ def validate_host_header(
             ipaddress.ip_address(hostname)
             return True
         except ValueError:
-            tunnel_suffixes = (
-                ".local",
-                ".trycloudflare.com",
-                ".ngrok-free.app",
-                ".ngrok-free.dev",
-                ".ngrok.io",
-                ".ts.net",
-                ".loca.lt",
-            )
-            return hostname.endswith(tunnel_suffixes)
-    # Loopback-only mode: strictly require loopback hostnames/IPs.
+            return False
+    # Loopback-only mode: strictly require loopback hostnames/IPs (plus tunnel hosts above).
     allowed = {"127.0.0.1", "localhost", "::1"}
     if bound_host:
         allowed.add(_strip_host_port(bound_host))
