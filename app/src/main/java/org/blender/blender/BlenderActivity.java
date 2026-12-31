@@ -220,6 +220,17 @@ public class BlenderActivity extends NativeActivity
     protected void onResume() {
         super.onResume();
         mLifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_RESUME);
+        if (mMcpOverlay != null) {
+            mMcpOverlay.ensureShown();
+        }
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (hasFocus && mMcpOverlay != null) {
+            mMcpOverlay.ensureShown();
+        }
     }
 
     @Override
