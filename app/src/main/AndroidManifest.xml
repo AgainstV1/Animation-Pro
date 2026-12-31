@@ -38,6 +38,17 @@
         android:theme="@style/Theme.AnimationPro">
 
         <activity
+            android:name="com.animationpro.StartupActivity"
+            android:configChanges="orientation|keyboardHidden|keyboard|screenSize|screenLayout|density|uiMode"
+            android:exported="true"
+            android:screenOrientation="user">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <activity
             android:name="org.blender.blender.BlenderActivity"
             android:configChanges="orientation|keyboardHidden|keyboard|screenSize|screenLayout|density|navigation|uiMode"
             android:exported="true"
@@ -47,11 +58,6 @@
             <meta-data
                 android:name="android.app.lib_name"
                 android:value="blender" />
-
-            <intent-filter>
-                <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.LAUNCHER" />
-            </intent-filter>
 
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />

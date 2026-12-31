@@ -74,9 +74,14 @@ public class BlenderActivity extends NativeActivity
     private static final String PYTHON_BIN_SO = "libpython3_13_bin.so";
     private static final int IO_BUFFER_SIZE = 64 * 1024;
 
-    /** Callback notified when the overlay container is ready to host Compose UI. */
+    /** Callback notified when the overlay container is ready to host UI overlays. */
     public interface OverlayHostCallback {
         void onOverlayReady(@NonNull BlenderActivity activity, @NonNull ViewGroup overlayContainer);
+    }
+
+    /** Progress callback reported while unpacking {@code blender_runtime.zip}. */
+    public interface ProgressCallback {
+        void onProgress(int extractedFiles, long extractedBytes);
     }
 
     // ------------------------------------------------------------------------
@@ -90,7 +95,7 @@ public class BlenderActivity extends NativeActivity
     private static native void nativeOpenMainFile(String path);
 
     // ------------------------------------------------------------------------
-    // Lifecycle / ViewModel / SavedState owners for Compose overlays
+    // Lifecycle / ViewModel / SavedState owners (kept for compatibility)
     // ------------------------------------------------------------------------
     private final LifecycleRegistry mLifecycleRegistry = new LifecycleRegistry(this);
     private final ViewModelStore mViewModelStore = new ViewModelStore();
@@ -106,6 +111,8 @@ public class BlenderActivity extends NativeActivity
 
     private FrameLayout mOverlayContainer;
     private InputView mInputView;
+    @Nullable
+    private com.animationpro.McpOverlayController mMcpOverlay;
     @Nullable
     private OverlayHostCallback mOverlayHostCallback;
     @Nullable
@@ -141,36 +148,37 @@ public class BlenderActivity extends NativeActivity
     protected void onCreate(@Nullable Bundle savedInstanceState) {
         mSavedStateRegistryController.performAttach();
         mSavedStateRegistryController.performRestore(savedInstanceState);
-        mLifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_CREATE);
+
+        // If launched directly (e.g., from a .blend VIEW intent) before runtime extraction,
+        // delegate async unpacking to StartupActivity so we never block the main UI thread.
+        if (!isRuntimeInstalled(this)) {
+            super.onCreate(savedInstanceState);
+            mLifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_CREATE);
+            Intent setup = new Intent(this, com.animationpro.StartupActivity.class);
+            Intent src = getIntent();
+            if (src != null) {
+                if (src.getAction() != null) {
+                    setup.setAction(src.getAction());
+                }
+                if (src.getData() != null) {
+                    setup.setDataAndType(src.getData(), src.getType());
+                    setup.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                }
+            }
+            startActivity(setup);
+            finish();
+            return;
+        }
+
+        // Guarantee animation_pro_mcp_config.json & python3.13 symlink exist BEFORE libblender.so
+        // initializes PYTHONHOME and loads scripts/startup/animation_pro_mcp.
+        com.animationpro.McpConfigStore.loadOrCreate(this);
+        ensurePythonExecutableSymlink(new File(getFilesDir(), "blender/" + BLENDER_VERSION));
+        mRuntimeReady = true;
 
         mPendingOpenFile = resolveBlendPathFromIntent(getIntent());
         configureEnvironment(mPendingOpenFile);
         onBeforeNativeStart();
-
-        // Fast path: if the current runtime marker is already present, skip extraction (< 1 ms).
-        // First launch / upgrade: extract synchronously on the dedicated I/O thread and wait
-        // so blender_runtime.zip, startup addon, and python3.13 symlink exist BEFORE libblender.so
-        // initializes PYTHONHOME inside super.onCreate().
-        if (isRuntimeMarkerPresent()) {
-            ensurePythonExecutableSymlink(new File(getFilesDir(), "blender/" + BLENDER_VERSION));
-            mRuntimeReady = true;
-            mMainHandler.post(this::onRuntimeReady);
-        } else {
-            java.util.concurrent.Future<?> installFuture = mIoExecutor.submit(() -> {
-                ensureBlenderRuntimeInstalled();
-                return null;
-            });
-            try {
-                installFuture.get();
-                mRuntimeReady = true;
-                mMainHandler.post(this::onRuntimeReady);
-            } catch (java.util.concurrent.ExecutionException e) {
-                Log.e(TAG, "Failed to install Blender runtime", e.getCause() != null ? e.getCause() : e);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                Log.e(TAG, "Interrupted while installing Blender runtime", e);
-            }
-        }
 
         try {
             super.onCreate(savedInstanceState);
@@ -180,12 +188,16 @@ public class BlenderActivity extends NativeActivity
             mNativeLoaded = false;
             Log.e(TAG, "libblender.so unavailable; running without native viewport", e);
         }
+        mLifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_CREATE);
 
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         attachViewTreeOwners(getWindow().getDecorView());
         installHiddenInputView();
         installOverlayContainer();
-        com.animationpro.MainActivity.attachToBlenderActivity(this);
+
+        mMcpOverlay = new com.animationpro.McpOverlayController(this);
+        mMcpOverlay.attach(mOverlayContainer);
+        mMainHandler.post(this::onRuntimeReady);
     }
 
     @Override
@@ -230,6 +242,10 @@ public class BlenderActivity extends NativeActivity
 
     @Override
     protected void onDestroy() {
+        if (mMcpOverlay != null) {
+            mMcpOverlay.destroy();
+            mMcpOverlay = null;
+        }
         mLifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_DESTROY);
         mViewModelStore.clear();
         mIoExecutor.shutdownNow();
@@ -421,10 +437,12 @@ public class BlenderActivity extends NativeActivity
     // ------------------------------------------------------------------------
     private void configureEnvironment(@Nullable String openFilePath) {
         File pythonHome = new File(getFilesDir(), "blender/" + BLENDER_VERSION + "/python");
+        File mcpConfig = com.animationpro.McpConfigStore.getConfigFile(this);
         String nativeLibDir = getApplicationInfo().nativeLibraryDir;
 
         safeSetEnv("PYTHONHOME", pythonHome.getAbsolutePath());
         safeSetEnv("LD_LIBRARY_PATH", nativeLibDir);
+        safeSetEnv("ANIMATION_PRO_MCP_CONFIG", mcpConfig.getAbsolutePath());
         safeSetEnv("BLENDER_ANDROID_DEVICE", formatDeviceName());
         safeSetEnv("BLENDER_ANDROID_SOC", formatSocName());
 
@@ -466,21 +484,23 @@ public class BlenderActivity extends NativeActivity
     // ------------------------------------------------------------------------
     // Blender runtime extraction & Python executable symlink
     // ------------------------------------------------------------------------
-    private boolean isRuntimeMarkerPresent() {
-        String rev = readRuntimeRevision();
-        File blenderRoot = new File(getFilesDir(), "blender");
+    public static boolean isRuntimeInstalled(@NonNull Context context) {
+        String rev = readRuntimeRevision(context);
+        File blenderRoot = new File(context.getFilesDir(), "blender");
         File marker = new File(blenderRoot, ".installed-" + BLENDER_VERSION + "-" + rev);
         return marker.isFile();
     }
 
-    protected void ensureBlenderRuntimeInstalled() throws IOException {
-        String rev = readRuntimeRevision();
-        File blenderRoot = new File(getFilesDir(), "blender");
+    public static void installRuntimeSync(
+            @NonNull Context context,
+            @Nullable ProgressCallback progressCallback) throws IOException {
+        String rev = readRuntimeRevision(context);
+        File blenderRoot = new File(context.getFilesDir(), "blender");
         File targetDir = new File(blenderRoot, BLENDER_VERSION);
         File marker = new File(blenderRoot, ".installed-" + BLENDER_VERSION + "-" + rev);
 
         if (marker.isFile()) {
-            ensurePythonExecutableSymlink(targetDir);
+            ensurePythonExecutableSymlink(context, targetDir);
             return;
         }
 
@@ -491,14 +511,13 @@ public class BlenderActivity extends NativeActivity
             throw new IOException("Failed to create " + targetDir);
         }
 
-        try (InputStream raw = getAssets().open(RUNTIME_ZIP_ASSET);
+        try (InputStream raw = context.getAssets().open(RUNTIME_ZIP_ASSET);
              ZipInputStream zis = new ZipInputStream(new BufferedInputStream(raw, IO_BUFFER_SIZE))) {
-            extractZipSafely(zis, targetDir);
+            extractZipSafely(zis, targetDir, progressCallback);
         }
 
-        ensurePythonExecutableSymlink(targetDir);
+        ensurePythonExecutableSymlink(context, targetDir);
 
-        // Remove stale markers for this Blender version before writing the new one.
         File[] existing = blenderRoot.listFiles();
         if (existing != null) {
             String prefix = ".installed-" + BLENDER_VERSION + "-";
@@ -514,8 +533,12 @@ public class BlenderActivity extends NativeActivity
         }
     }
 
-    private String readRuntimeRevision() {
-        try (InputStream is = getAssets().open(RUNTIME_REV_ASSET);
+    protected void ensureBlenderRuntimeInstalled() throws IOException {
+        installRuntimeSync(this, null);
+    }
+
+    private static String readRuntimeRevision(@NonNull Context context) {
+        try (InputStream is = context.getAssets().open(RUNTIME_REV_ASSET);
              BufferedReader br = new BufferedReader(new InputStreamReader(is, StandardCharsets.UTF_8))) {
             String line = br.readLine();
             if (line != null && !line.trim().isEmpty()) {
@@ -527,9 +550,15 @@ public class BlenderActivity extends NativeActivity
         return "unknown";
     }
 
-    private void extractZipSafely(@NonNull ZipInputStream zis, @NonNull File targetDir) throws IOException {
+    private static void extractZipSafely(
+            @NonNull ZipInputStream zis,
+            @NonNull File targetDir,
+            @Nullable ProgressCallback progressCallback) throws IOException {
         String canonicalBase = targetDir.getCanonicalPath() + File.separator;
         byte[] buffer = new byte[IO_BUFFER_SIZE];
+        int files = 0;
+        long totalBytes = 0L;
+        long lastReportMs = 0L;
         ZipEntry entry;
         while ((entry = zis.getNextEntry()) != null) {
             File outFile = new File(targetDir, entry.getName());
@@ -550,14 +579,30 @@ public class BlenderActivity extends NativeActivity
                     int n;
                     while ((n = zis.read(buffer)) > 0) {
                         fos.write(buffer, 0, n);
+                        totalBytes += n;
+                    }
+                }
+                files++;
+                if (progressCallback != null) {
+                    long now = System.currentTimeMillis();
+                    if (now - lastReportMs >= 200L) {
+                        lastReportMs = now;
+                        progressCallback.onProgress(files, totalBytes);
                     }
                 }
             }
             zis.closeEntry();
         }
+        if (progressCallback != null) {
+            progressCallback.onProgress(files, totalBytes);
+        }
     }
 
     private void ensurePythonExecutableSymlink(@NonNull File targetDir) {
+        ensurePythonExecutableSymlink(this, targetDir);
+    }
+
+    private static void ensurePythonExecutableSymlink(@NonNull Context context, @NonNull File targetDir) {
         File pythonDir = new File(targetDir, "python");
         File binDir = new File(pythonDir, "bin");
         if (!binDir.isDirectory() && !binDir.mkdirs()) {
@@ -565,7 +610,7 @@ public class BlenderActivity extends NativeActivity
             return;
         }
         File pythonExe = new File(binDir, "python3.13");
-        File sourceBin = new File(getApplicationInfo().nativeLibraryDir, PYTHON_BIN_SO);
+        File sourceBin = new File(context.getApplicationInfo().nativeLibraryDir, PYTHON_BIN_SO);
         if (sourceBin.exists()) {
             try {
                 if (pythonExe.exists()) {
