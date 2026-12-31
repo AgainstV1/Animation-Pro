@@ -3,6 +3,7 @@ import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 plugins {
     alias(libs.plugins.android.library)
     alias(libs.plugins.kotlin.android)
+    alias(libs.plugins.kotlin.serialization)
 }
 
 android {
@@ -16,25 +17,7 @@ android {
         consumerProguardFiles("consumer-rules.pro")
 
         ndk {
-            abiFilters += listOf("arm64-v8a", "x86_64")
-        }
-
-        externalNativeBuild {
-            cmake {
-                arguments += listOf(
-                    "-DBUILD_ANDROID=ON",
-                    "-DANDROID_STL=c++_static",
-                    "-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON",
-                )
-                cppFlags += listOf("-std=c++20")
-            }
-        }
-    }
-
-    externalNativeBuild {
-        cmake {
-            path = file("../../native/CMakeLists.txt")
-            version = libs.versions.cmake.get()
+            abiFilters += "arm64-v8a"
         }
     }
 
@@ -52,10 +35,18 @@ kotlin {
 
 dependencies {
     api(project(":core:model"))
-    api(project(":core:scene-protocol"))
     implementation(libs.androidx.core.ktx)
     implementation(libs.kotlinx.coroutines.android)
+    implementation(libs.kotlinx.serialization.json)
+    implementation(libs.okhttp) {
+        exclude(group = "org.jetbrains.kotlin", module = "kotlin-stdlib-jdk7")
+        exclude(group = "org.jetbrains.kotlin", module = "kotlin-stdlib-jdk8")
+    }
+
+    constraints {
+        implementation("com.squareup.okio:okio-jvm:3.9.1")
+    }
 
     testImplementation(libs.junit)
-    testImplementation(libs.truth)
+    testImplementation(libs.kotlinx.coroutines.test)
 }

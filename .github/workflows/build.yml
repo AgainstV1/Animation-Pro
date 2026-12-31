@@ -16,26 +16,22 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  native-host-test:
-    name: Host C++20 CTest
+  python-addon-tests:
+    name: Python MCP Addon Tests
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install host build tools
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends cmake ninja-build g++
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
 
-      - name: Configure, build & test native/core + animpro_cli
-        run: |
-          cmake -S native -B native/build-host -G Ninja -DBUILD_ANDROID=OFF
-          cmake --build native/build-host
-          ctest --test-dir native/build-host --output-on-failure
+      - name: Run animation_pro_mcp unit tests
+        run: python3 -m unittest discover -s blender_addon/tests -v
 
   android-build:
-    name: JVM Tests, APKs & 16KB Align
+    name: JVM Tests, APK & 16KB Align
     runs-on: ubuntu-latest
     timeout-minutes: 35
     steps:
@@ -46,17 +42,24 @@ jobs:
           distribution: temurin
           java-version: '21'
 
-      - name: Install Android NDK r28 & CMake 3.31.6
+      - name: Install Android SDK & NDK r28
         run: |
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
             "platforms;android-36" \
             "build-tools;35.0.0" \
-            "ndk;28.2.13676358" \
-            "cmake;3.31.6"
+            "ndk;28.2.13676358"
 
-      - name: Make gradlew executable
-        run: chmod +x gradlew
+      - name: Cache prebuilt Blender 5.3.1 Android runtime
+        uses: actions/cache@v4
+        with:
+          path: .cache/blender_runtime
+          key: blender-runtime-v5.3.1-android-a3ae5c6d
+
+      - name: Fetch, verify & stage Blender 5.3.1 runtime + MCP addon
+        run: |
+          chmod +x scripts/fetch_blender_runtime.sh gradlew
+          bash scripts/fetch_blender_runtime.sh
 
       - name: Decode signing keystore (optional)
         env:
@@ -65,13 +68,18 @@ jobs:
           if [ -n "${KEYSTORE_BASE64:-}" ]; then
             echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/animationpro-release.jks"
           else
-            echo "KEYSTORE_BASE64 not set; building unsigned APKs."
+            echo "KEYSTORE_BASE64 not set; building debug APK."
           fi
 
-      - name: Pure JVM & Android unit tests
-        run: ./gradlew --no-daemon :core:model:test :core:scene-protocol:test :core:templates:test :core:ai:test :app:testDebugUnitTest
+      - name: Run Android & pure JVM unit tests
+        run: |
+          ./gradlew --no-daemon \
+            :core:model:test \
+            :core:datastore:testDebugUnitTest \
+            :core:engine-bridge:testDebugUnitTest \
+            :core:ai:test
 
-      - name: Assemble debug & fast APKs
+      - name: Assemble AnimationPro.apk
         env:
           KEYSTORE_PATH: ${{ runner.temp }}/animationpro-release.jks
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
@@ -81,22 +89,23 @@ jobs:
           ./gradlew --no-daemon \
             -PversionCode=${{ github.run_number }} \
             -PreleaseTag=${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || '' }} \
-            assembleDebug assembleFast
+            assembleDebug
 
       - name: Verify 16 KB APK & ELF alignment
         run: |
           ZIPALIGN="$ANDROID_HOME/build-tools/35.0.0/zipalign"
-          for apk in app/build/outputs/apk/debug/*.apk app/build/outputs/apk/fast/*.apk; do
-            echo "Checking $apk"
-            "$ZIPALIGN" -c -P 16 -v 4 "$apk"
-            TMPDIR="$(mktemp -d)"
-            unzip -q -o "$apk" 'lib/*/*.so' -d "$TMPDIR" || true
-            for so in $(find "$TMPDIR" -name '*.so'); do
-              echo "ELF LOAD alignment: $so"
-              readelf -lW "$so" | awk '/LOAD/ {print; if ($NF != "0x4000" && $NF != "0x10000") exit 1}'
-            done
-            rm -rf "$TMPDIR"
+          APK="app/build/outputs/apk/debug/AnimationPro.apk"
+          echo "Checking $APK"
+          "$ZIPALIGN" -c -P 16 4 "$APK"
+          TMPDIR="$(mktemp -d)"
+          unzip -q -o "$APK" 'lib/*/*.so' -d "$TMPDIR"
+          COUNT=0
+          for so in $(find "$TMPDIR" -name '*.so' | sort); do
+            COUNT=$((COUNT + 1))
+            readelf -lW "$so" | awk '/LOAD/ {if ($NF != "0x4000" && $NF != "0x10000") {print "UNALIGNED:", FILENAME, $0; exit 1}}'
           done
+          echo "Verified 16 KB PT_LOAD alignment on $COUNT native libraries."
+          rm -rf "$TMPDIR"
 
       - uses: actions/upload-artifact@v4
         if: always()
@@ -111,12 +120,5 @@ jobs:
         if: success()
         with:
           name: animationpro-debug-apk
-          path: app/build/outputs/apk/debug/*.apk
-          if-no-files-found: error
-
-      - uses: actions/upload-artifact@v4
-        if: success()
-        with:
-          name: animationpro-fast-apk
-          path: app/build/outputs/apk/fast/*.apk
+          path: app/build/outputs/apk/debug/AnimationPro.apk
           if-no-files-found: error

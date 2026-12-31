@@ -18,18 +18,15 @@ rootProject.name = "AnimationPro"
 
 include(
     ":core:model",
-    ":core:scene-protocol",
-    ":core:templates",
-    ":core:ai",
+    ":core:designsystem",
     ":core:datastore",
     ":core:engine-bridge",
-    ":core:export",
-    ":core:designsystem",
+    ":core:ai",
     ":feature:viewport",
     ":feature:outliner",
     ":feature:inspector",
     ":feature:timeline",
-    ":feature:nodeeditor",
     ":feature:aiassistant",
+    ":feature:mcpconsole",
     ":app",
 )

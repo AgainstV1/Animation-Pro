@@ -8,9 +8,15 @@ captures/
 .cxx/
 native/build-host/
 native/build-*/
+.cache/
+app/src/main/jniLibs/
+app/src/main/assets/blender_runtime.zip
+app/src/main/assets/blender_runtime.rev
 *.apk
 *.aab
 *.jks
 *.keystore
 *.apro.tmp
+__pycache__/
+*.py[cod]
 .DS_Store

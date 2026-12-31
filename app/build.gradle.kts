@@ -30,7 +30,7 @@ android {
         )
 
         ndk {
-            abiFilters += listOf("arm64-v8a", "x86_64")
+            abiFilters += "arm64-v8a"
         }
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
@@ -77,9 +77,13 @@ android {
         }
     }
 
+    androidResources {
+        noCompress += "zip"
+    }
+
     packaging {
         jniLibs {
-            useLegacyPackaging = false
+            useLegacyPackaging = true
         }
     }
 
@@ -108,19 +112,16 @@ kotlin {
 
 dependencies {
     implementation(project(":core:model"))
-    implementation(project(":core:scene-protocol"))
-    implementation(project(":core:templates"))
-    implementation(project(":core:ai"))
+    implementation(project(":core:designsystem"))
     implementation(project(":core:datastore"))
     implementation(project(":core:engine-bridge"))
-    implementation(project(":core:export"))
-    implementation(project(":core:designsystem"))
+    implementation(project(":core:ai"))
     implementation(project(":feature:viewport"))
     implementation(project(":feature:outliner"))
     implementation(project(":feature:inspector"))
     implementation(project(":feature:timeline"))
-    implementation(project(":feature:nodeeditor"))
     implementation(project(":feature:aiassistant"))
+    implementation(project(":feature:mcpconsole"))
 
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.activity.compose)
@@ -128,6 +129,7 @@ dependencies {
     implementation(libs.androidx.lifecycle.viewmodel.compose)
     implementation(libs.androidx.navigation.compose)
     implementation(libs.kotlinx.coroutines.android)
+    implementation(libs.kotlinx.serialization.json)
 
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.compose.ui)

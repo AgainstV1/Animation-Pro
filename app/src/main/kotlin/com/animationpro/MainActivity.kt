@@ -1,45 +1,55 @@
 package com.animationpro
 
+import android.app.Application
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
-import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.height
-import androidx.compose.material3.Text
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import androidx.activity.viewModels
+import androidx.compose.ui.platform.ComposeView
+import androidx.lifecycle.ViewModelProvider
+import org.blender.blender.BlenderActivity
 
+/**
+ * Fallback/standalone Compose Activity hosting the Animation Pro 11" tablet studio shell.
+ *
+ * When launched via [BlenderActivity] (the manifest `LAUNCHER` activity hosting real
+ * `libblender.so`), call [attachToBlenderActivity] to mount the exact same
+ * [TabletStudioScreen] over Blender's Vulkan `ANativeWindow` with touch pass-through.
+ */
 class MainActivity : ComponentActivity() {
+
+    private val studioViewModel: StudioViewModel by viewModels()
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContent {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(Color(0xFF141418)),
-                contentAlignment = Alignment.Center,
-            ) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(
-                        text = "Animation Pro",
-                        color = Color(0xFFECECF0),
-                        fontSize = 22.sp,
-                    )
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Text(
-                        text = "M1 Foundation · ${BuildConfig.VERSION_DISPLAY}",
-                        color = Color(0xFF848494),
-                        fontSize = 13.sp,
+            TabletStudioScreen(
+                viewModel = studioViewModel,
+                hasNativeViewport = false,
+            )
+        }
+    }
+
+    companion object {
+        /**
+         * Attach the Compose tablet studio HUD overlay directly onto a running
+         * [BlenderActivity] instance using its `setOverlayView(...)` slot.
+         */
+        @JvmStatic
+        fun attachToBlenderActivity(activity: BlenderActivity) {
+            val factory = ViewModelProvider.AndroidViewModelFactory.getInstance(
+                activity.application as Application,
+            )
+            val vm = ViewModelProvider(activity, factory)[StudioViewModel::class.java]
+            val composeView = ComposeView(activity).apply {
+                setContent {
+                    TabletStudioScreen(
+                        viewModel = vm,
+                        hasNativeViewport = activity.isNativeLoaded,
                     )
                 }
             }
+            activity.setOverlayView(composeView)
         }
     }
 }
