@@ -202,7 +202,7 @@ def validate_host_header(
     if not hostname:
         return False
     if lan_enabled:
-        # In LAN mode accept loopback, IP literals, or local hostname matches.
+        # In LAN mode accept loopback, IP literals, .local, or standard HTTPS tunnel hosts.
         if hostname in {"localhost", "127.0.0.1", "::1"}:
             return True
         if bound_host not in {"0.0.0.0", "::"} and hostname == _strip_host_port(bound_host):
@@ -211,7 +211,16 @@ def validate_host_header(
             ipaddress.ip_address(hostname)
             return True
         except ValueError:
-            return hostname.endswith(".local")
+            tunnel_suffixes = (
+                ".local",
+                ".trycloudflare.com",
+                ".ngrok-free.app",
+                ".ngrok-free.dev",
+                ".ngrok.io",
+                ".ts.net",
+                ".loca.lt",
+            )
+            return hostname.endswith(tunnel_suffixes)
     # Loopback-only mode: strictly require loopback hostnames/IPs.
     allowed = {"127.0.0.1", "localhost", "::1"}
     if bound_host:
@@ -235,6 +244,8 @@ def validate_origin_header(
     if parsed.scheme not in {"http", "https"} or not parsed.hostname:
         return False
     hostname = parsed.hostname.lower()
+    if parsed.scheme == "https" and hostname in {"gemini.google.com", "aistudio.google.com"}:
+        return True
     if not lan_enabled and hostname in {"localhost", "127.0.0.1", "::1"}:
         return True
     return False
