@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 package com.animationpro;
 
+import android.Manifest;
 import android.app.Activity;
 import android.content.ClipData;
 import android.content.ClipboardManager;
@@ -9,6 +10,8 @@ import android.content.Intent;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.content.pm.PackageManager;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -227,8 +230,13 @@ public class McpSettingsActivity extends Activity {
 
         advRow.addView(makeSmallBtn("Keep-Alive", () -> {
             try {
+                if (Build.VERSION.SDK_INT >= 33
+                        && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
+                        != PackageManager.PERMISSION_GRANTED) {
+                    requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 9876);
+                }
                 McpForegroundService.Companion.start(this, mConfig.bindHost(), mConfig.port, mConfig.lanEnabled);
-                toast("Keep-alive service started");
+                toast("Keep-alive on — the server stays up when you leave the app");
             } catch (Exception e) {
                 toast("Error: " + e.getMessage());
             }

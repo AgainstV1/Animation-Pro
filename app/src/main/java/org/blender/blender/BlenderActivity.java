@@ -246,6 +246,17 @@ public class BlenderActivity extends NativeActivity
     }
 
     @Override
+    public void onBackPressed() {
+        // Keep-alive is on: send the task to the background instead of finishing the
+        // activity, because finishing it tears down libblender and with it the MCP server.
+        if (com.animationpro.core.enginebridge.McpForegroundService.Companion.isRunning()) {
+            moveTaskToBack(true);
+            return;
+        }
+        super.onBackPressed();
+    }
+
+    @Override
     protected void onSaveInstanceState(@NonNull Bundle outState) {
         super.onSaveInstanceState(outState);
         mSavedStateRegistryController.performSave(outState);
