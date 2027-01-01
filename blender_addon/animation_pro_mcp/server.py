@@ -84,9 +84,7 @@ class McpHttpServer:
             list_tools=self._list_tools,
             call_tool=self._call_tool,
             list_resources=list_resources,
-            read_resource=lambda uri: read_resource(
-                uri, self.config, self.dispatcher, self.render_jobs, self.python_exec
-            ),
+            read_resource=self._read_resource,
             list_prompts=list_prompts,
             get_prompt=get_prompt,
         )
@@ -143,6 +141,19 @@ class McpHttpServer:
             + get_ui_tool_definitions()
         )
 
+    def _read_resource(self, uri: str) -> dict[str, Any]:
+        try:
+            return read_resource(
+                uri, self.config, self.dispatcher, self.render_jobs, self.python_exec
+            )
+        except ImportError as exc:
+            # Standalone (no Blender): bpy-backed resources are unavailable, not a crash.
+            raise JsonRpcError(
+                ERR_INTERNAL,
+                "Blender (bpy) is not available: this MCP server is running standalone "
+                f"without Blender, so this resource cannot be read ({exc}).",
+            ) from exc
+
     def _list_tools(self, params: dict[str, Any]) -> dict[str, Any]:
         include_all_bpy = bool(
             params.get("include_all_bpy", self.config.include_all_bpy_default)
@@ -183,14 +194,18 @@ class McpHttpServer:
         remaining = limit - len(selected)
         bpy_offset = max(0, offset - base_len)
         if remaining > 0:
-            dyn_defs, dyn_total, _ = build_bpy_tool_definitions(
-                self.dispatcher,
-                category=str(category) if category else None,
-                query=str(query) if query else None,
-                offset=bpy_offset,
-                limit=remaining,
-            )
-            selected.extend(dyn_defs)
+            try:
+                dyn_defs, dyn_total, _ = build_bpy_tool_definitions(
+                    self.dispatcher,
+                    category=str(category) if category else None,
+                    query=str(query) if query else None,
+                    offset=bpy_offset,
+                    limit=remaining,
+                )
+                selected.extend(dyn_defs)
+            except ImportError:
+                # Standalone (no Blender): no bpy.ops operators to list.
+                dyn_total = 0
         else:
             dyn_total = get_operator_count(self.dispatcher)
 

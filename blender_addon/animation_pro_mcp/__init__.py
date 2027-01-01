@@ -86,10 +86,16 @@ def start_server(config: McpConfig | None = None) -> McpHttpServer:
         max_queue_size=cfg.max_queue_size,
         default_timeout_sec=cfg.dispatch_timeout_sec,
     )
+    timer_ok = False
     try:
-        _dispatcher.start_timer()
+        timer_ok = _dispatcher.start_timer()
     except Exception as exc:
         logger.warning("Timer pump registration deferred: %s", exc)
+    if not timer_ok:
+        # No bpy.app.timers (standalone / headless, no Blender main thread): run each
+        # dispatched call inline on the request thread so tool calls don't hang until timeout.
+        _dispatcher.enable_direct_mode()
+        logger.info("Blender timer pump unavailable; dispatcher running in direct mode")
     _server = McpHttpServer(cfg, dispatcher=_dispatcher)
     host, port = _server.start()
     _write_status("running", host=host, port=port)

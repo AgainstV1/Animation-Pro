@@ -243,6 +243,19 @@ class MainThreadDispatcher:
                 processed += 1
         return processed
 
+    def enable_direct_mode(self) -> None:
+        """Execute submitted work inline on the calling thread (standalone, no Blender).
+
+        Used when bpy.app.timers is unavailable, so there is no main thread to pump
+        the queue: every HTTP tool call would otherwise block until its timeout.
+        """
+        with self._direct_lock:
+            self._direct_mode = True
+
+    @property
+    def direct_mode(self) -> bool:
+        return self._direct_mode
+
     def start_timer(self) -> bool:
         """Register persistent bpy.app.timers pump (16ms active / 50ms idle)."""
         if self._timer_registered:
