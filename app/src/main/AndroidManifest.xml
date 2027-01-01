@@ -49,6 +49,12 @@
         </activity>
 
         <activity
+            android:name="com.animationpro.McpSettingsActivity"
+            android:configChanges="orientation|keyboardHidden|keyboard|screenSize|screenLayout|density|uiMode"
+            android:exported="false"
+            android:screenOrientation="user" />
+
+        <activity
             android:name="org.blender.blender.BlenderActivity"
             android:configChanges="orientation|keyboardHidden|keyboard|screenSize|screenLayout|density|navigation|uiMode"
             android:exported="true"
