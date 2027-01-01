@@ -179,7 +179,10 @@ class McpProtocolTests(unittest.TestCase):
             "POST", "/mcp", body={"jsonrpc": "2.0", "id": 1, "method": "ping"}, auth=False
         )
         self.assertEqual(st, 401)
-        self.assertEqual(hdrs.get("WWW-Authenticate"), "Bearer")
+        challenge = hdrs.get("WWW-Authenticate", "")
+        self.assertTrue(challenge.startswith("Bearer"))
+        self.assertIn("resource_metadata=", challenge)
+        self.assertIn("/.well-known/oauth-protected-resource", challenge)
 
         st, _, _ = self._request(
             "POST", "/mcp", body=b"hello", headers={"Content-Type": "text/plain"}

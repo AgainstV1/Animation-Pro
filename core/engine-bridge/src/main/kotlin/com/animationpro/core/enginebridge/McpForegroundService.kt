@@ -11,6 +11,7 @@ import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
+import android.util.Log
 import androidx.core.app.NotificationCompat
 
 /**
@@ -32,6 +33,7 @@ class McpForegroundService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_STOP_MCP -> {
+                isRunning = false
                 onStopRequested?.invoke()
                 releaseWakeLock()
                 stopForeground(STOP_FOREGROUND_REMOVE)
@@ -54,6 +56,7 @@ class McpForegroundService : Service() {
                 val lanEnabled = intent?.getBooleanExtra(EXTRA_LAN_ENABLED, false) ?: false
                 val modeLabel = if (lanEnabled) "LAN" else "Loopback"
                 val text = "MCP server active ($modeLabel) on $host:$port"
+                isRunning = true
                 acquireWakeLock()
                 val notification = buildNotification(text, -1)
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -70,7 +73,14 @@ class McpForegroundService : Service() {
         }
     }
 
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        // The task was swiped away from recents: stay in the foreground so the process,
+        // the Blender runtime and the MCP server keep running in RAM.
+        super.onTaskRemoved(rootIntent)
+    }
+
     override fun onDestroy() {
+        isRunning = false
         releaseWakeLock()
         super.onDestroy()
     }
@@ -123,10 +133,14 @@ class McpForegroundService : Service() {
     private fun acquireWakeLock() {
         if (wakeLock?.isHeld == true) return
         val pm = getSystemService(PowerManager::class.java) ?: return
-        wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, WAKE_LOCK_TAG).apply {
-            setReferenceCounted(false)
-            acquire(WAKE_LOCK_TIMEOUT_MS)
-        }
+        // WAKE_LOCK is declared in the manifest; guard anyway so a missing permission can
+        // never take the app down from onStartCommand.
+        runCatching {
+            wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, WAKE_LOCK_TAG).apply {
+                setReferenceCounted(false)
+                acquire()
+            }
+        }.onFailure { Log.w(TAG, "Wake lock unavailable: ${it.message}") }
     }
 
     private fun releaseWakeLock() {
@@ -139,6 +153,7 @@ class McpForegroundService : Service() {
     }
 
     companion object {
+        private const val TAG = "AnimationProMcpService"
         const val CHANNEL_ID = "animation_pro_mcp_service"
         const val NOTIFICATION_ID = 9876
         const val ACTION_START_MCP = "com.animationpro.action.START_MCP"
@@ -153,10 +168,14 @@ class McpForegroundService : Service() {
 
         private const val DEFAULT_STATUS_TEXT = "MCP server active"
         private const val WAKE_LOCK_TAG = "AnimationPro:McpForegroundService"
-        private const val WAKE_LOCK_TIMEOUT_MS = 2 * 60 * 60 * 1000L
 
         @Volatile
         var onStopRequested: (() -> Unit)? = null
+
+        /** True while the keep-alive foreground service is running. */
+        @Volatile
+        var isRunning: Boolean = false
+            private set
 
         fun start(context: Context, host: String, port: Int, lanEnabled: Boolean) {
             val intent = Intent(context, McpForegroundService::class.java).apply {

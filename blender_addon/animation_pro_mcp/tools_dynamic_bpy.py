@@ -20,7 +20,13 @@ MAX_LIMIT = 200
 
 
 def _require_bpy() -> Any:
-    import bpy  # type: ignore[import-not-found]
+    try:
+        import bpy  # type: ignore[import-not-found]
+    except ImportError as exc:
+        raise ImportError(
+            "Blender (bpy) is not available: this MCP server is running standalone "
+            "without Blender, so this Blender scene tool cannot run here."
+        ) from exc
 
     return bpy
 

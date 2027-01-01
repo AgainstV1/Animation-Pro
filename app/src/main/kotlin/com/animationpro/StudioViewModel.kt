@@ -599,7 +599,11 @@ class StudioViewModel(application: Application) : AndroidViewModel(application),
                 McpForegroundService.start(appContext, settings.bindHost, settings.port, settings.lanEnabled)
             }
         } else {
-            runCatching { McpForegroundService.stop(appContext) }
+            // Only ask the service to stop if it is still running; the notification's
+            // Stop action already stopped it and invoked onStopRequested -> here.
+            if (McpForegroundService.isRunning) {
+                runCatching { McpForegroundService.stop(appContext) }
+            }
         }
         _uiState.update { it.copy(mcpStatus = it.mcpStatus.copy(running = start, lastError = null)) }
         recordTraffic(

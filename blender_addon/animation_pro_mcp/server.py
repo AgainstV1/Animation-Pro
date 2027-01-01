@@ -9,7 +9,7 @@ import logging
 import threading
 import time
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 
 from .config import McpConfig
 from .dispatcher import MainThreadDispatcher
@@ -33,6 +33,7 @@ from .protocol import (
     validate_origin_header,
     verify_bearer_token,
 )
+from .oauth import OAuthProvider
 from .render_jobs import RenderJobManager
 from .resources_and_prompts import get_prompt, list_prompts, list_resources, read_resource
 from .tools_curated import call_curated_tool, get_curated_tool_definitions
@@ -73,6 +74,11 @@ class McpHttpServer:
         )
         self.python_exec = PythonExecManager(config)
         self.render_jobs = RenderJobManager(config, self.dispatcher)
+        try:
+            oauth_store = str(config.ensure_output_dir() / "oauth_state.json")
+        except Exception:
+            oauth_store = None
+        self.oauth = OAuthProvider(store_path=oauth_store)
         self._traffic_log: collections.deque[dict[str, Any]] = collections.deque(
             maxlen=TRAFFIC_LOG_MAX
         )
@@ -84,9 +90,7 @@ class McpHttpServer:
             list_tools=self._list_tools,
             call_tool=self._call_tool,
             list_resources=list_resources,
-            read_resource=lambda uri: read_resource(
-                uri, self.config, self.dispatcher, self.render_jobs, self.python_exec
-            ),
+            read_resource=self._read_resource,
             list_prompts=list_prompts,
             get_prompt=get_prompt,
         )
@@ -143,6 +147,19 @@ class McpHttpServer:
             + get_ui_tool_definitions()
         )
 
+    def _read_resource(self, uri: str) -> dict[str, Any]:
+        try:
+            return read_resource(
+                uri, self.config, self.dispatcher, self.render_jobs, self.python_exec
+            )
+        except ImportError as exc:
+            # Standalone (no Blender): bpy-backed resources are unavailable, not a crash.
+            raise JsonRpcError(
+                ERR_INTERNAL,
+                "Blender (bpy) is not available: this MCP server is running standalone "
+                f"without Blender, so this resource cannot be read ({exc}).",
+            ) from exc
+
     def _list_tools(self, params: dict[str, Any]) -> dict[str, Any]:
         include_all_bpy = bool(
             params.get("include_all_bpy", self.config.include_all_bpy_default)
@@ -183,14 +200,18 @@ class McpHttpServer:
         remaining = limit - len(selected)
         bpy_offset = max(0, offset - base_len)
         if remaining > 0:
-            dyn_defs, dyn_total, _ = build_bpy_tool_definitions(
-                self.dispatcher,
-                category=str(category) if category else None,
-                query=str(query) if query else None,
-                offset=bpy_offset,
-                limit=remaining,
-            )
-            selected.extend(dyn_defs)
+            try:
+                dyn_defs, dyn_total, _ = build_bpy_tool_definitions(
+                    self.dispatcher,
+                    category=str(category) if category else None,
+                    query=str(query) if query else None,
+                    offset=bpy_offset,
+                    limit=remaining,
+                )
+                selected.extend(dyn_defs)
+            except ImportError:
+                # Standalone (no Blender): no bpy.ops operators to list.
+                dyn_total = 0
         else:
             dyn_total = get_operator_count(self.dispatcher)
 
@@ -263,6 +284,33 @@ class McpHttpServer:
                 if payload:
                     self.wfile.write(payload)
 
+            def _base_url(self) -> str:
+                host = self.headers.get("Host") or f"{mcp_server.config.bind_host}:{mcp_server.port}"
+                proto = (self.headers.get("X-Forwarded-Proto") or "").split(",")[0].strip().lower()
+                if proto not in ("http", "https"):
+                    proto = "https" if not host.startswith(("127.0.0.1", "localhost", "[")) else "http"
+                return f"{proto}://{host}"
+
+            def _send_html(self, status: int, text: str, extra_headers: dict[str, str] | None = None) -> None:
+                payload = text.encode("utf-8")
+                self.send_response(status)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(payload)))
+                for k, v in (extra_headers or {}).items():
+                    self.send_header(k, v)
+                self.send_header("Connection", "close")
+                self.end_headers()
+                if payload:
+                    self.wfile.write(payload)
+
+            def _read_body(self) -> bytes:
+                raw_len = self.headers.get("Content-Length")
+                try:
+                    length = int(raw_len) if raw_len is not None else 0
+                except ValueError:
+                    length = 0
+                return self.rfile.read(length) if length > 0 else b""
+
             def _check_origin_and_host(self) -> bool:
                 host_hdr = self.headers.get("Host")
                 if not validate_host_header(
@@ -274,7 +322,15 @@ class McpHttpServer:
                     self._send_json(403, {"error": "Invalid Host header"})
                     return False
                 origin_hdr = self.headers.get("Origin")
-                if not validate_origin_header(
+                same_origin = False
+                if origin_hdr and host_hdr:
+                    try:
+                        same_origin = (
+                            urlparse(origin_hdr).netloc.lower() == host_hdr.strip().lower()
+                        )
+                    except ValueError:
+                        same_origin = False
+                if not same_origin and not validate_origin_header(
                     origin_hdr,
                     mcp_server.config.allowed_origins,
                     mcp_server.config.lan_enabled,
@@ -293,10 +349,17 @@ class McpHttpServer:
                 auth_hdr = self.headers.get("Authorization")
                 if verify_bearer_token(auth_hdr, mcp_server.config.bearer_token):
                     return True
+                if mcp_server.oauth.validate_bearer(auth_hdr):
+                    return True
+                metadata_url = f"{self._base_url()}/.well-known/oauth-protected-resource"
                 self._send_json(
                     401,
                     {"error": "Unauthorized: valid Bearer token required"},
-                    {"WWW-Authenticate": "Bearer"},
+                    {
+                        "WWW-Authenticate": (
+                            f'Bearer resource_metadata="{metadata_url}", scope="mcp"'
+                        )
+                    },
                 )
                 return False
 
@@ -320,6 +383,42 @@ class McpHttpServer:
                     )
                     mcp_server._record_traffic(
                         method="GET", path=path, status=405, client_ip=client_ip,
+                        duration_ms=(time.monotonic() - t0) * 1000.0,
+                    )
+                    return
+
+                if path in (
+                    "/.well-known/oauth-protected-resource",
+                    "/.well-known/oauth-protected-resource/mcp",
+                ):
+                    self._send_json(200, mcp_server.oauth.protected_resource_metadata(self._base_url()))
+                    mcp_server._record_traffic(
+                        method="GET", path=path, status=200, client_ip=client_ip,
+                        duration_ms=(time.monotonic() - t0) * 1000.0,
+                    )
+                    return
+
+                if path in (
+                    "/.well-known/oauth-authorization-server",
+                    "/.well-known/oauth-authorization-server/mcp",
+                    "/.well-known/openid-configuration",
+                ):
+                    self._send_json(
+                        200, mcp_server.oauth.authorization_server_metadata(self._base_url())
+                    )
+                    mcp_server._record_traffic(
+                        method="GET", path=path, status=200, client_ip=client_ip,
+                        duration_ms=(time.monotonic() - t0) * 1000.0,
+                    )
+                    return
+
+                if path == "/authorize":
+                    query = parse_qs(urlparse(self.path).query)
+                    flat = {k: v[0] for k, v in query.items() if v}
+                    status, page = mcp_server.oauth.consent_page(flat, self._base_url())
+                    self._send_html(status, page)
+                    mcp_server._record_traffic(
+                        method="GET", path=path, status=status, client_ip=client_ip,
                         duration_ms=(time.monotonic() - t0) * 1000.0,
                     )
                     return
@@ -415,10 +514,91 @@ class McpHttpServer:
                     return
                 self._send_json(404, {"error": f"Not found: {path}"})
 
+            def _handle_oauth_post(self, path: str, client_ip: str, t0: float) -> None:
+                body = self._read_body()
+                ctype = (self.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
+
+                if path == "/authorize":
+                    form = parse_qs(body.decode("utf-8", "replace"))
+                    flat = {k: v[0] for k, v in form.items() if v}
+                    given = flat.get("mcp_token", "").strip()
+                    token_ok = bool(given) and verify_bearer_token(
+                        f"Bearer {given}", mcp_server.config.bearer_token
+                    )
+                    if not token_ok and mcp_server.config.effective_trust_loopback and is_loopback_ip(client_ip):
+                        token_ok = True
+                    status, headers, text = mcp_server.oauth.approve(
+                        flat, token_ok, self._base_url()
+                    )
+                    if text:
+                        self._send_html(status, text)
+                    else:
+                        self.send_response(status)
+                        for k, v in headers.items():
+                            self.send_header(k, v)
+                        self.send_header("Content-Length", "0")
+                        self.send_header("Connection", "close")
+                        self.end_headers()
+                    mcp_server._record_traffic(
+                        method="POST", path=path, status=status, client_ip=client_ip,
+                        duration_ms=(time.monotonic() - t0) * 1000.0,
+                    )
+                    return
+
+                if path == "/register":
+                    try:
+                        payload = json.loads(body.decode("utf-8")) if body else None
+                    except (UnicodeDecodeError, json.JSONDecodeError):
+                        self._send_json(400, {"error": "invalid_client_metadata"})
+                        return
+                    status, resp = mcp_server.oauth.register_client(payload)
+                    self._send_json(status, resp)
+                    mcp_server._record_traffic(
+                        method="POST", path=path, status=status, client_ip=client_ip,
+                        duration_ms=(time.monotonic() - t0) * 1000.0,
+                    )
+                    return
+
+                # /token
+                if ctype == "application/json":
+                    try:
+                        raw = json.loads(body.decode("utf-8")) if body else {}
+                    except (UnicodeDecodeError, json.JSONDecodeError):
+                        raw = {}
+                    params = {k: str(v) for k, v in raw.items()} if isinstance(raw, dict) else {}
+                else:
+                    form = parse_qs(body.decode("utf-8", "replace"))
+                    params = {k: v[0] for k, v in form.items() if v}
+
+                client_auth = None
+                auth_hdr = self.headers.get("Authorization") or ""
+                if auth_hdr.lower().startswith("basic "):
+                    import base64 as _b64
+
+                    try:
+                        decoded = _b64.b64decode(auth_hdr.split(" ", 1)[1]).decode("utf-8")
+                        cid, _, csec = decoded.partition(":")
+                        client_auth = (cid, csec)
+                    except Exception:
+                        client_auth = None
+
+                status, resp = mcp_server.oauth.token(params, client_auth)
+                self._send_json(status, resp, {"Cache-Control": "no-store"})
+                mcp_server._record_traffic(
+                    method="POST", path=path, status=status, client_ip=client_ip,
+                    duration_ms=(time.monotonic() - t0) * 1000.0,
+                )
+
             def do_POST(self) -> None:  # noqa: N802
                 t0 = time.monotonic()
                 path = urlparse(self.path).path
                 client_ip = self.client_address[0]
+
+                if path in ("/register", "/token", "/authorize"):
+                    if not self._check_origin_and_host():
+                        return
+                    self._handle_oauth_post(path, client_ip, t0)
+                    return
 
                 if path != "/mcp":
                     self._send_json(404, {"error": f"Not found: {path}"})

@@ -80,6 +80,25 @@ Requirements:
 
 ---
 
+## Running the MCP Server Standalone (no Blender, no Android)
+
+The same Streamable HTTP server can run on its own, e.g. on a laptop for testing with an MCP client:
+
+```bash
+python3 run_mcp_server.py --port 9876 --token my-secret
+# or: PYTHONPATH=blender_addon python3 -m animation_pro_mcp --port 9876 --token my-secret
+```
+
+It prints the `/mcp`, `/health` and `/discovery` URLs and the Bearer token to use.
+`--host`, `--lan`, `--trust-loopback`, `--python-exec-mode`, `--output-dir`, `--config` and `--verbose` are available;
+config file and `ANIMATION_PRO_MCP_*` environment variables work exactly as in the app.
+
+In standalone mode there is no Blender main thread, so tool calls run inline on the request thread
+(no more waiting for a 30 s dispatch timeout). `python_exec` and the protocol tools work normally;
+Blender scene tools and `blender://` resources return a clear "bpy is not available" error instead of crashing.
+
+---
+
 ## Connecting to the In-App MCP Server
 
 The MCP server runs **inside Animation Pro** (`127.0.0.1:9876` by default). Open **MCP Console** in the app to start the server, copy the Bearer token, or optionally enable **LAN** mode (mandatory Bearer auth enforced).
