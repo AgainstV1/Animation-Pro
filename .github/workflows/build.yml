@@ -16,24 +16,10 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  python-addon-tests:
-    name: Python MCP Addon Tests
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.13'
-
-      - name: Run animation_pro_mcp unit tests
-        run: python3 -m unittest discover -s blender_addon/tests -v
-
   android-build:
-    name: JVM Tests, APK & 16KB Align
+    name: Tests & APK
     runs-on: ubuntu-latest
-    timeout-minutes: 35
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
 
@@ -42,78 +28,28 @@ jobs:
           distribution: temurin
           java-version: '21'
 
-      - name: Install Android SDK & NDK r28
+      - name: Install Android SDK
         run: |
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
             "platforms;android-36" \
-            "build-tools;35.0.0" \
-            "ndk;28.2.13676358"
+            "build-tools;35.0.0"
 
-      - name: Cache prebuilt Blender 5.3.1 Android runtime
-        uses: actions/cache@v4
-        with:
-          path: .cache/blender_runtime
-          key: blender-runtime-v5.3.1-android-a3ae5c6d
-
-      - name: Fetch, verify & stage Blender 5.3.1 runtime + MCP addon
-        run: |
-          chmod +x scripts/fetch_blender_runtime.sh gradlew
-          bash scripts/fetch_blender_runtime.sh
-
-      - name: Decode signing keystore (optional)
-        env:
-          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
-        run: |
-          if [ -n "${KEYSTORE_BASE64:-}" ]; then
-            echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/animationpro-release.jks"
-          else
-            echo "KEYSTORE_BASE64 not set; building debug APK."
-          fi
-
-      - name: Run Android & pure JVM unit tests
-        run: |
-          ./gradlew --no-daemon \
-            :core:model:test \
-            :core:datastore:testDebugUnitTest \
-            :core:engine-bridge:testDebugUnitTest \
-            :core:ai:test
+      - name: Unit tests
+        run: ./gradlew --no-daemon :app:testDebugUnitTest
 
       - name: Assemble AnimationPro.apk
-        env:
-          KEYSTORE_PATH: ${{ runner.temp }}/animationpro-release.jks
-          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
-          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
-          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
           ./gradlew --no-daemon \
             -PversionCode=${{ github.run_number }} \
             -PreleaseTag=${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || '' }} \
             assembleDebug
 
-      - name: Verify 16 KB APK & ELF alignment
-        run: |
-          ZIPALIGN="$ANDROID_HOME/build-tools/35.0.0/zipalign"
-          APK="app/build/outputs/apk/debug/AnimationPro.apk"
-          echo "Checking $APK"
-          "$ZIPALIGN" -c -P 16 4 "$APK"
-          TMPDIR="$(mktemp -d)"
-          unzip -q -o "$APK" 'lib/*/*.so' -d "$TMPDIR"
-          COUNT=0
-          for so in $(find "$TMPDIR" -name '*.so' | sort); do
-            COUNT=$((COUNT + 1))
-            readelf -lW "$so" | awk '/LOAD/ {if ($NF != "0x4000" && $NF != "0x10000") {print "UNALIGNED:", FILENAME, $0; exit 1}}'
-          done
-          echo "Verified 16 KB PT_LOAD alignment on $COUNT native libraries."
-          rm -rf "$TMPDIR"
-
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: test-reports
-          path: |
-            core/*/build/reports/tests/**
-            app/build/reports/tests/**
+          path: app/build/reports/tests/**
           if-no-files-found: ignore
 
       - uses: actions/upload-artifact@v4

@@ -2,103 +2,31 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <uses-permission android:name="android.permission.INTERNET" />
-    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
-    <uses-permission
-        android:name="android.permission.READ_EXTERNAL_STORAGE"
-        android:maxSdkVersion="32" />
-    <uses-permission
-        android:name="android.permission.WRITE_EXTERNAL_STORAGE"
-        android:maxSdkVersion="29" />
-    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
-
-    <uses-feature
-        android:name="android.hardware.vulkan.version"
-        android:version="0x400000"
-        android:required="false" />
-
-    <queries>
-        <package android:name="com.editpro" />
-        <package android:name="com.editpro.fast" />
-        <package android:name="com.motionpro" />
-        <package android:name="com.motionpro.fast" />
-    </queries>
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
 
     <application
         android:allowBackup="false"
-        android:dataExtractionRules="@xml/data_extraction_rules"
-        android:extractNativeLibs="true"
-        android:fullBackupContent="@xml/backup_rules"
-        android:hardwareAccelerated="true"
-        android:label="Animation Pro"
-        android:largeHeap="true"
+        android:label="Animation Pro MCP"
         android:supportsRtl="true"
         android:theme="@style/Theme.AnimationPro">
 
         <activity
-            android:name="com.animationpro.StartupActivity"
+            android:name="com.animationpro.MainActivity"
             android:configChanges="orientation|keyboardHidden|keyboard|screenSize|screenLayout|density|uiMode"
-            android:exported="true"
-            android:screenOrientation="user">
+            android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
 
-        <activity
-            android:name="com.animationpro.McpSettingsActivity"
-            android:configChanges="orientation|keyboardHidden|keyboard|screenSize|screenLayout|density|uiMode"
-            android:exported="false"
-            android:screenOrientation="user" />
-
-        <activity
-            android:name="org.blender.blender.BlenderActivity"
-            android:configChanges="orientation|keyboardHidden|keyboard|screenSize|screenLayout|density|navigation|uiMode"
-            android:exported="true"
-            android:launchMode="singleTask"
-            android:screenOrientation="user">
-
-            <meta-data
-                android:name="android.app.lib_name"
-                android:value="blender" />
-
-            <intent-filter>
-                <action android:name="android.intent.action.VIEW" />
-                <action android:name="android.intent.action.EDIT" />
-                <category android:name="android.intent.category.DEFAULT" />
-                <category android:name="android.intent.category.BROWSABLE" />
-                <data android:scheme="file" />
-                <data android:scheme="content" />
-                <data android:host="*" />
-                <data android:mimeType="*/*" />
-                <data android:pathSuffix=".blend" />
-            </intent-filter>
-
-            <intent-filter>
-                <action android:name="android.intent.action.VIEW" />
-                <action android:name="android.intent.action.EDIT" />
-                <category android:name="android.intent.category.DEFAULT" />
-                <data android:scheme="content" />
-                <data android:mimeType="application/x-blender" />
-            </intent-filter>
-        </activity>
-
         <service
-            android:name="com.animationpro.core.enginebridge.McpForegroundService"
+            android:name="com.animationpro.McpService"
             android:exported="false"
+            android:stopWithTask="false"
             android:foregroundServiceType="dataSync" />
-
-        <provider
-            android:name="androidx.core.content.FileProvider"
-            android:authorities="${applicationId}.fileprovider"
-            android:exported="false"
-            android:grantUriPermissions="true">
-            <meta-data
-                android:name="android.support.FILE_PROVIDER_PATHS"
-                android:resource="@xml/file_paths" />
-        </provider>
     </application>
 </manifest>
