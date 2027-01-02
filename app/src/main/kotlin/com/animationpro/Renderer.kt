@@ -262,8 +262,8 @@ object Renderer {
             "torus" -> {
                 val rings = 14
                 val sides = 10
-                val bigR = size * 0.35
-                val smallR = size * 0.15
+                val bigR = size * 0.35f
+                val smallR = size * 0.15f
                 for (i in 0 until rings) {
                     val u0 = 2 * Math.PI * i / rings
                     val u1 = 2 * Math.PI * (i + 1) / rings
