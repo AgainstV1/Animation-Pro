@@ -1,161 +1,51 @@
-# Animation Pro
+# Animation Pro MCP — headless 3D scene server for agents
 
-An Adobe-style **11" landscape tablet** 3D modeling, animation, and MP4 rendering studio for Android powered by real **Blender 5.3.1** (`Wanderson-Magalhaes/blender_for_android` release `v5.3.1-android`), with an **in-app MCP (`2026-07-28`) server** and a **BYOK AI Agent** built directly into the app (no Termux required).
+A small Android app that exposes an MCP (Streamable HTTP) server. Agents (Gemini custom app,
+Claude, scripts) build a 3D scene through tools and render it to PNG or H.264 MP4 on the device.
+There is no editor — the app has a mini status screen (URL, Bearer token, start/stop) and a
+foreground service that keeps the server running in the background.
 
-## Architecture (Option A)
+No Blender, no native libraries, no runtime zip: one ~1 MB APK, pure Kotlin + Android APIs.
 
-```text
-External MCP Clients (Claude Desktop, Cursor, curl, scripts)
-        │  POST /mcp (Bearer Auth, MCP 2026-07-28 Streamable HTTP)
-        ▼
-┌──────────────────────────────────────────────────────────────────────┐
-│ Animation Pro Android App (`com.animationpro`, arm64-v8a, minSdk 31) │
-│                                                                      │
-│  ┌────────────────────────┐   ┌───────────────────────────────────┐  │
-│  │ Jetpack Compose Studio │   │ BYOK AI Agent (:core:ai)          │  │
-│  │ 11" Tablet UI (7 tabs) │   │ OpenAI / Anthropic / Gemini / OAI │  │
-│  │ Isolated playheadFrame │◄──┤ SecureKeyVault (Keystore AES-GCM) │  │
-│  └───────────┬────────────┘   └───────────────┬───────────────────┘  │
-│              │ Compose overlay                │ HTTP POST /mcp       │
-│              │ + touch pass-through           ▼ (SSOT)               │
-│  ┌───────────▼────────────┐   ┌───────────────────────────────────┐  │
-│  │ org.blender.blender.   │   │ McpForegroundService              │  │
-│  │ BlenderActivity (thin  │   │ (keeps server & MP4 renders alive)│  │
-│  │ NativeActivity JNI)    │   │ + UiLoopbackBridge (:ui_port)     │  │
-│  └───────────┬────────────┘   └───────────────▲───────────────────┘  │
-│              │ ANativeWindow + 3 JNI exports  │ ui_* loopback POST   │
-│              ▼                                │                      │
-│  ┌────────────────────────────────────────────┴───────────────────┐  │
-│  │ Blender 5.3.1 Native Runtime (`libblender.so`, 16 KB aligned)  │  │
-│  │  • Cycles, Embree, EEVEE (Vulkan), FFmpeg (H.264 MP4)          │  │
-│  │  • Embedded Python 3.13 + NumPy                                │  │
-│  │  • Startup Addon: `animation_pro_mcp`                          │  │
-│  │    ├─ ThreadingHTTPServer (127.0.0.1:9876 / opt LAN 0.0.0.0)   │  │
-│  │    ├─ Queue(max=64) + bpy.app.timers main-thread pump          │  │
-│  │    └─ Curated Tools + Dynamic bpy.ops + python_exec + Jobs     │  │
-│  └────────────────────────────────────────────────────────────────┘  │
-└──────────────────────────────────────────────────────────────────────┘
-```
+## What it does
 
-### Module Layout
-- `:core:model` — Pure JVM Kotlin models, enums, `McpToolTransport`, and isolated `PlaybackStateHolder`.
-- `:core:designsystem` — Adobe Spectrum Dark (`AnTheme`), `AnBrandBadge`, 38 zero-bloat Canvas `StudioIcons`, and shared tablet controls (`HotTextNumberField`, `McpStatusPill`, `CollapsibleSplitter`).
-- `:core:datastore` — `SecureKeyVault` (Android Keystore `AES/GCM/NoPadding` + DataStore Preferences) and `McpSettingsRepository`.
-- `:core:engine-bridge` — `McpForegroundService`, `UiLoopbackBridge`, `McpClient`, and `BlenderRuntimeInstaller`.
-- `:core:ai` — Streaming HTTP/SSE adapters (`OpenAI`, `Anthropic`, `Gemini`, `OpenAI-Compatible`), `ByokAgentRunner`, `SecretRedactor`, and `PremadeWorkflows`.
-- `:feature:viewport` — Floating translucent HUD overlay with pass-through center for native Vulkan touches.
-- `:feature:outliner` — Searchable Scene Outliner with visibility toggles and quick Add Primitive menu.
-- `:feature:inspector` — Tabbed Transform, Modifiers, Principled BSDF Material, Light/Cam, and **Render / MP4 Export** panel.
-- `:feature:timeline` — Collapsible bottom Timeline / Dopesheet / Transport bar (the **only** consumer of `PlaybackStateHolder` flows).
-- `:feature:aiassistant` — BYOK AI Agent drawer with vault config, 6 premade animation workflow chips, tool-call cards, and `python_exec` Approve/Deny gate.
-- `:feature:mcpconsole` — In-app MCP Server Console (Start/Stop, Loopback/LAN, port, Bearer token rotate/copy, traffic log, `bpy.ops` browser, `python_exec` audit log).
-- `blender_addon/animation_pro_mcp/` — Pure stdlib Python 3.13 startup addon injected into `assets/blender_runtime.zip`.
+- **Scene document** — one JSON scene (objects, transforms, materials, lights, camera, keyframes).
+  `scene_inspect` returns it, `scene_load` replaces it in one call, `scene_export` writes it to a file.
+- **Tools** — `scene_new`, `scene_create_primitive` (cube, sphere, plane, cylinder, cone, torus),
+  `object_transform`, `object_delete`, `object_duplicate`, `material_set`, `light_create`,
+  `camera_set`, `timeline_configure`, `keyframe_insert`, `keyframe_delete`, `render_still`,
+  `render_animation_mp4`.
+- **Renderer** — a pure-Kotlin software rasterizer (flat-shaded, z-buffer). Stills go out as PNG;
+  animations are encoded to H.264 MP4 with MediaCodec + MediaMuxer.
+- **OAuth 2.1** — protected-resource + authorization-server metadata, dynamic client registration,
+  authorization code + PKCE S256, refresh tokens, so the Gemini app's "Add a custom app"
+  (Connected Apps) flow works. The static Bearer token (shown in the app) also works.
 
----
+## Connect an agent
 
-## Building the APK
+The server listens on `http://127.0.0.1:9876/mcp` on the device. For a remote agent (Gemini):
 
-### 1. Stage the Blender 5.3.1 Android Runtime
-Because `libblender.so` and `blender_runtime.zip` are large binary artifacts, they are **not committed to Git**. Fetch and inject the `animation_pro_mcp` startup addon with:
+1. In Termux on the tablet: `cloudflared tunnel --url http://127.0.0.1:9876` → an
+   `https://<random>.trycloudflare.com` URL.
+2. Gemini → Settings → Connected Apps → Add a custom app → `https://<random>.trycloudflare.com/mcp`.
+3. The consent page asks for the **Bearer token** shown in the app → Allow.
+
+`curl` check:
 
 ```bash
-./scripts/fetch_blender_runtime.sh
+curl -i -X POST "https://<random>.trycloudflare.com/mcp" -H "Content-Type: application/json" -d '{}'
+# 401 + WWW-Authenticate: Bearer resource_metadata="https://<random>.trycloudflare.com/.well-known/oauth-protected-resource"
 ```
 
-The script downloads `Blender-Android-5.3.1-Full-Standard.apk` (`v5.3.1-android`), verifies SHA-256, checks 16 KB ELF page alignment, extracts `arm64-v8a` libraries and assets, injects `blender_addon/animation_pro_mcp/`, and updates `assets/blender_runtime.rev`.
+## Build
 
-### 2. Build & Test
 ```bash
-# Run core Kotlin unit tests
-./gradlew --no-daemon --offline :core:model:test :core:datastore:testDebugUnitTest :core:engine-bridge:testDebugUnitTest :core:ai:test
-
-# Assemble debug APK (app/build/outputs/apk/debug/AnimationPro.apk)
-./gradlew --no-daemon --offline :app:assembleDebug
+./gradlew --no-daemon :app:testDebugUnitTest   # JVM unit tests (scene, OAuth, renderer)
+./gradlew --no-daemon assembleDebug            # app/build/outputs/apk/debug/AnimationPro.apk
 ```
 
-Requirements:
-- `minSdk = 31`, `compileSdk = 35`, `targetSdk = 34`
-- ABI: `arm64-v8a` only
-- `jniLibs.useLegacyPackaging = true` and `androidResources.noCompress += "zip"` (required for 16 KB alignment & runtime extraction)
+CI (`.github/workflows/build.yml`) runs the tests and uploads `animationpro-debug-apk`.
 
----
+## License
 
-## Connecting to the In-App MCP Server
-
-The MCP server runs **inside Animation Pro** (`127.0.0.1:9876` by default). Open **MCP Console** in the app to start the server, copy the Bearer token, or optionally enable **LAN** mode (mandatory Bearer auth enforced).
-
-### `curl` Quick Test
-```bash
-curl -sS -X POST http://127.0.0.1:9876/mcp \
-  -H "Content-Type: application/json" \
-  -H "Authorization: Bearer <YOUR_TOKEN>" \
-  -H "MCP-Protocol-Version: 2026-07-28" \
-  -d '{
-    "jsonrpc": "2.0",
-    "id": 1,
-    "method": "tools/list",
-    "params": { "limit": 20 }
-  }'
-```
-
-### Claude Desktop (`claude_desktop_config.json`)
-```json
-{
-  "mcpServers": {
-    "animation-pro": {
-      "url": "http://<TABLET_IP>:9876/mcp",
-      "headers": {
-        "Authorization": "Bearer <YOUR_TOKEN>",
-        "MCP-Protocol-Version": "2026-07-28"
-      }
-    }
-  }
-}
-```
-
-### Cursor (`.cursor/mcp.json`)
-```json
-{
-  "mcpServers": {
-    "animation-pro": {
-      "type": "http",
-      "url": "http://<TABLET_IP>:9876/mcp",
-      "headers": {
-        "Authorization": "Bearer <YOUR_TOKEN>"
-      }
-    }
-  }
-}
-```
-
----
-
-## BYOK AI Agent Setup
-
-1. Open the **AI Agent** tab in the right dock (or switch to the **MCP & AI** workspace tab).
-2. Tap the gear icon to open the **BYOK Provider Vault**.
-3. Choose `OpenAI`, `Anthropic`, `Google Gemini`, or `OpenAI-Compatible` (Ollama/OpenRouter/Groq/custom endpoint).
-4. Enter your API key (stored encrypted via Android Keystore `AES/GCM/NoPadding` + DataStore Preferences — never stored in plaintext).
-5. Tap one of the 6 **Premade Animation Workflow** chips (*Turntable Showcase*, *Bouncing Ball*, *3D Logo Reveal*, *Neon Corridor Flythrough*, *Product Hero Lighting*, *Orbiting Solar System*) or enter your own prompt.
-
----
-
-## 11" Tablet UI Overview
-
-- **Expanded (`>= 960.dp`)**: 4-pane Adobe-style dockable studio — Top App Bar (`48.dp`, `An` badge, 7 workspace tabs, Undo/Redo, `McpStatusPill`, `Render MP4` CTA), Left Tool Rail (`56.dp`, mode-aware `48.dp+` touch targets), Center pass-through Blender viewport HUD, Right Collapsible Dock (`Outliner`, `Inspector`, `AI Agent`, `MCP Console`), Bottom Collapsible Timeline.
-- **Medium (`600..959.dp`)**: Compact rail + viewport + slide-over dock + bottom timeline.
-- **Compact (`< 600.dp`)**: Viewport + bottom navigation across studio panels.
-- **Performance**: Only `TimelinePanel` collects `PlaybackStateHolder` flows (`playheadFrame`, `playheadSec`, `isPlaying`), preventing full-tree recomposition during playback.
-
----
-
-## Verification Caveats (Host vs. Physical Device)
-
-- Host JVM/Linux verification covers Gradle compilation, APK assembly, Python `pytest` MCP protocol tests, Kotlin unit tests, manifest/DEX inspection, and 16 KB ELF alignment checks.
-- End-to-end **Vulkan GPU rendering, Cycles/EEVEE frame rendering, FFmpeg H.264 MP4 encoding on device, `AndroidKeyStore` hardware backing, and touch pass-through responsiveness** require testing on a physical `arm64-v8a` Android tablet (`minSdk 31+`) with the Blender 5.3.1 runtime staged via `scripts/fetch_blender_runtime.sh`.
-
----
-
-## License & Attribution
-
-Animation Pro is distributed under **GPL-2.0-or-later** (`LICENSE`) due to bundling Blender 5.3.1 native libraries and runtime assets. See `THIRD_PARTY_NOTICES.md` for full attribution to the **Blender Foundation** and **`Wanderson-Magalhaes/blender_for_android`**.
+GPL-2.0-or-later (`LICENSE`). No third-party binaries are bundled.
