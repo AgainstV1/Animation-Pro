@@ -12,7 +12,11 @@ The app = mini status screen (`MainActivity`) + foreground service (`McpService`
 - `Output.kt` — PNG stills (`Bitmap`) and H.264 MP4 (`MediaCodec` + `MediaMuxer`).
 - `Tools.kt` — MCP tool definitions and dispatch.
 - `McpEngine.kt` — HTTP routing, JSON-RPC (initialize, tools/list, tools/call, ping), Bearer auth.
-- `McpService.kt` — foreground service (`dataSync`) with wake lock; `Prefs.kt` — token + port.
+- `McpService.kt` — foreground service (`dataSync`) with wake lock; `Prefs.kt` — token, port, device id, relay URL.
+- `RelayClient.kt` — long-poll client for the Cloudflare Worker relay (`relay/worker.js`, deployed as
+  `animation-pro-relay.againstv1.workers.dev`): public URL is `<relay>/t/<deviceId>/mcp`, no Termux needed.
+  The worker forwards `x-forwarded-prefix: /t/<deviceId>` so OAuth metadata and the consent form use the public path.
+- `render_preview` returns an MCP image block; `render_start`/`render_status` are background jobs (`RenderJobs`).
 
 ## 3. Rules
 - Keep the addon logic pure Kotlin/stdlib; no new dependencies unless really needed (APK stays tiny).

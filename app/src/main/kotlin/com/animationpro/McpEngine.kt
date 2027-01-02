@@ -183,7 +183,8 @@ class McpEngine(private val ctx: Context) {
         val protoHeader = (req.header("x-forwarded-proto") ?: "").split(",")[0].trim().lowercase()
         val proto = if (protoHeader == "http" || protoHeader == "https") protoHeader
         else if (host.startsWith("127.0.0.1") || host.startsWith("localhost")) "http" else "https"
-        return "$proto://$host"
+        val prefix = req.header("x-forwarded-prefix") ?: ""
+        return "$proto://$host$prefix"
     }
 
     private fun parseForm(req: HttpRequest): Map<String, String> {

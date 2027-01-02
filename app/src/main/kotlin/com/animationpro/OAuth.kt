@@ -215,7 +215,7 @@ code{color:#93c5fd}
 <p>This grants <b>$name</b> access to your Animation Pro MCP server (<code>${htmlEscape(baseUrl)}/mcp</code>)
 so it can build, animate and render 3D scenes.</p>
 <p>To approve, paste the <b>Bearer token</b> from the app.</p>
-<form method="post" action="/authorize">
+<form method="post" action="${htmlEscape(baseUrl)}/authorize">
 $hidden
 <input type="password" name="mcp_token" placeholder="Bearer token from the app" autocomplete="off" required>
 <div><button class="allow" type="submit" name="decision" value="allow">Allow</button>

@@ -75,6 +75,8 @@ export class Tunnel {
     const headers = {};
     for (const [k, v] of request.headers) headers[k] = v;
     headers["x-forwarded-proto"] = "https";
+    const prefixMatch = url.pathname.match(/^\/t\/[^/]+/);
+    headers["x-forwarded-prefix"] = prefixMatch ? prefixMatch[0] : "";
     const item = { id, method: request.method, path: sub + url.search, headers, body };
 
     const waiter = this.pollWaiter;
