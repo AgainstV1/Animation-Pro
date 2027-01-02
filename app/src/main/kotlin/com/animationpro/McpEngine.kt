@@ -22,13 +22,14 @@ class McpEngine(private val ctx: Context) {
     val outDir: File = File(ctx.getExternalFilesDir(null) ?: ctx.filesDir, "output")
 
     init {
+        Output.appContext = ctx.applicationContext
         token = Prefs.token(ctx)
         port = Prefs.port(ctx)
         oauth = OAuthProvider(File(ctx.filesDir, "oauth_state.json"))
     }
 
     fun start(): Int {
-        val s = HttpServer(port) { req -> handle(req) }
+        val s = HttpServer(port) { req -> handleRequest(req) }
         actualPort = s.start()
         server = s
         return actualPort
@@ -41,7 +42,7 @@ class McpEngine(private val ctx: Context) {
 
     // ------------------------------------------------------------------ routing
 
-    private fun handle(req: HttpRequest): HttpResponse {
+    fun handleRequest(req: HttpRequest): HttpResponse {
         val path = req.path
         val base = baseUrl(req)
 
@@ -220,8 +221,11 @@ class McpEngine(private val ctx: Context) {
         val SUPPORTED_VERSIONS = setOf("2025-11-25", "2025-06-18", "2025-03-26", "2026-07-28")
         const val INSTRUCTIONS =
             "Animation Pro headless 3D scene server. Build a scene with scene_new / scene_create_primitive / " +
-                "object_transform / material_set / light_create / camera_set / keyframe_insert, then render with " +
-                "render_still (PNG) or render_animation_mp4 (H.264 MP4). Units are metres and degrees. " +
+                "object_transform / material_set / light_create / camera_set / keyframe_insert. " +
+                "Check the look with render_preview (returns an image you can see). " +
+                "Final output: render_still (PNG), render_animation_mp4 (blocking) or render_start + render_status " +
+                "(background job, use this for longer renders). Renders are also copied to the tablet gallery " +
+                "(Movies/AnimationPro, Pictures/AnimationPro). Units are metres and degrees. " +
                 "scene_inspect returns the whole scene document; scene_load replaces it in one call."
     }
 }

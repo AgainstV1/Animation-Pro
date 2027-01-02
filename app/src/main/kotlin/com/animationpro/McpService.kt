@@ -16,6 +16,7 @@ import android.os.PowerManager
 class McpService : Service() {
 
     private var engine: McpEngine? = null
+    private var relay: RelayClient? = null
     private var wakeLock: PowerManager.WakeLock? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -48,6 +49,13 @@ class McpService : Service() {
                 running = false
             }
         }
+        if (relay == null && engine != null) {
+            val r = RelayClient(Prefs.deviceId(applicationContext), Prefs.RELAY_BASE, { req ->
+                engine!!.handleRequest(req)
+            }, { ok -> relayConnected = ok })
+            r.start()
+            relay = r
+        }
 
         val notification = buildNotification()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -60,6 +68,8 @@ class McpService : Service() {
     }
 
     override fun onDestroy() {
+        relay?.stop()
+        relay = null
         engine?.stop()
         engine = null
         running = false
@@ -113,6 +123,9 @@ class McpService : Service() {
 
         @Volatile
         var running: Boolean = false
+
+        @Volatile
+        var relayConnected: Boolean = false
 
         fun start(ctx: Context) {
             ctx.startForegroundService(Intent(ctx, McpService::class.java))

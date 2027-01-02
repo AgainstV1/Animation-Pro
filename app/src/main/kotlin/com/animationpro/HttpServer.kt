@@ -95,7 +95,7 @@ class HttpServer(private val port: Int, private val handler: (HttpRequest) -> Ht
 
             val qIdx = target.indexOf('?')
             val path = if (qIdx >= 0) target.substring(0, qIdx) else target
-            val query = if (qIdx >= 0) parseQuery(target.substring(qIdx + 1)) else emptyMap()
+            val query = if (qIdx >= 0) parseQueryString(target.substring(qIdx + 1)) else emptyMap()
 
             val resp = try {
                 handler(HttpRequest(method, path, query, headers, body))
@@ -123,19 +123,6 @@ class HttpServer(private val port: Int, private val handler: (HttpRequest) -> Ht
         var s = String(buf.toByteArray(), Charsets.UTF_8)
         if (s.endsWith("\r")) s = s.dropLast(1)
         return s
-    }
-
-    private fun parseQuery(q: String): Map<String, String> {
-        val out = mutableMapOf<String, String>()
-        if (q.isEmpty()) return out
-        for (pair in q.split("&")) {
-            if (pair.isEmpty()) continue
-            val i = pair.indexOf('=')
-            val k = if (i >= 0) pair.substring(0, i) else pair
-            val v = if (i >= 0) pair.substring(i + 1) else ""
-            out[URLDecoder.decode(k, "UTF-8")] = URLDecoder.decode(v, "UTF-8")
-        }
-        return out
     }
 
     private fun writeResponse(out: OutputStream, resp: HttpResponse) {
@@ -177,4 +164,17 @@ fun jsonString(s: String): String {
         }
     }
     return sb.append('"').toString()
+}
+
+fun parseQueryString(q: String): Map<String, String> {
+    val out = mutableMapOf<String, String>()
+    if (q.isEmpty()) return out
+    for (pair in q.split("&")) {
+        if (pair.isEmpty()) continue
+        val i = pair.indexOf('=')
+        val k = if (i >= 0) pair.substring(0, i) else pair
+        val v = if (i >= 0) pair.substring(i + 1) else ""
+        out[URLDecoder.decode(k, "UTF-8")] = URLDecoder.decode(v, "UTF-8")
+    }
+    return out
 }

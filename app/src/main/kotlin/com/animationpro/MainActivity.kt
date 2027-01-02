@@ -17,6 +17,7 @@ class MainActivity : Activity() {
 
     private lateinit var statusView: TextView
     private lateinit var urlView: TextView
+    private lateinit var publicView: TextView
     private lateinit var tokenView: TextView
     private lateinit var toggleButton: Button
 
@@ -51,6 +52,12 @@ class MainActivity : Activity() {
         urlView.setPadding(0, dp(4), 0, dp(4))
         root.addView(urlView)
 
+        publicView = TextView(this)
+        publicView.textSize = 14f
+        publicView.setTextColor(0xFF86EFAC.toInt())
+        publicView.setPadding(0, dp(8), 0, dp(4))
+        root.addView(publicView)
+
         tokenView = TextView(this)
         tokenView.textSize = 13f
         tokenView.setTextColor(0xFFA1A1AA.toInt())
@@ -61,6 +68,9 @@ class MainActivity : Activity() {
         row1.orientation = LinearLayout.HORIZONTAL
         row1.addView(button("Copy URL") {
             copy("MCP URL", "http://127.0.0.1:${Prefs.port(this)}/mcp")
+        })
+        row1.addView(button("Copy public URL") {
+            copy("Public URL", Prefs.publicUrl(this))
         })
         row1.addView(button("Copy token") {
             copy("MCP token", Prefs.token(this))
@@ -82,8 +92,9 @@ class MainActivity : Activity() {
         root.addView(row2)
 
         val hint = TextView(this)
-        hint.text = "Agents connect to the URL above (or your HTTPS tunnel URL + /mcp). " +
-            "They read the Bearer token from the consent page when they first connect."
+        hint.text = "Give the public URL to Gemini (Settings → Connected Apps → Add a custom app). " +
+            "It works while this app runs — no Termux, no tunnel command. " +
+            "The consent page asks for the Bearer token once."
         hint.textSize = 12f
         hint.setTextColor(0xFF71717A.toInt())
         hint.setPadding(0, dp(16), 0, 0)
@@ -104,6 +115,8 @@ class MainActivity : Activity() {
         statusView.text = if (running) "● Server running on 127.0.0.1:${Prefs.port(this)}" else "○ Server stopped"
         statusView.setTextColor(if (running) 0xFF4ADE80.toInt() else 0xFFFBBF24.toInt())
         urlView.text = "http://127.0.0.1:${Prefs.port(this)}/mcp"
+        publicView.text = "Public: ${Prefs.publicUrl(this)}" +
+            if (McpService.relayConnected) "  (relay connected)" else "  (connecting…)"
         tokenView.text = "Bearer token: ${Prefs.token(this)}"
         toggleButton.text = if (running) "Stop" else "Start"
     }

@@ -3,6 +3,9 @@ package com.animationpro
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.util.Base64
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 
 /** MCP tool definitions and dispatch — the whole agent-facing surface of the app. */
 object Tools {
@@ -198,6 +201,38 @@ object Tools {
             emptyList(),
         ))
 
+        list.put(tool(
+            "render_preview",
+            "Render a small preview still from the camera and return it as an IMAGE so you can look at it " +
+                "before the final render (default 320x180). Cheap: use it to check framing, floating objects, proportions.",
+            JSONObject()
+                .put("frame", JSONObject().put("type", "integer"))
+                .put("width", JSONObject().put("type", "integer").put("minimum", 16).put("maximum", 1920))
+                .put("height", JSONObject().put("type", "integer").put("minimum", 16).put("maximum", 1080)),
+            emptyList(),
+        ))
+
+        list.put(tool(
+            "render_start",
+            "Start an MP4 render in the background and return a job id immediately (use render_status to poll). " +
+                "Use this for anything longer than a couple of seconds so the request does not time out.",
+            JSONObject()
+                .put("path", JSONObject().put("type", "string"))
+                .put("fps", JSONObject().put("type", "integer"))
+                .put("frame_start", JSONObject().put("type", "integer"))
+                .put("frame_end", JSONObject().put("type", "integer"))
+                .put("width", JSONObject().put("type", "integer"))
+                .put("height", JSONObject().put("type", "integer")),
+            emptyList(),
+        ))
+
+        list.put(tool(
+            "render_status",
+            "Check a background render job: state (running / done / error), progress 0..1 and the file path when done.",
+            JSONObject().put("job", JSONObject().put("type", "string")),
+            listOf("job"),
+        ))
+
         return list
     }
 
@@ -361,7 +396,9 @@ object Tools {
                     val pixels = Renderer.renderFrame(scene, frame, w, h)
                     val file = fileFor(outDir, args.optString("path", ""), "still_$frame.png")
                     Output.savePng(pixels, w, h, file)
-                    ok(JSONObject().put("file", file.absolutePath).put("frame", frame).put("width", w).put("height", h))
+                    val result = JSONObject().put("file", file.absolutePath).put("frame", frame).put("width", w).put("height", h)
+                    Output.publish(file, false)?.let { result.put("gallery", it) }
+                    ok(result)
                 }
 
                 "render_animation_mp4" -> {
@@ -374,14 +411,37 @@ object Tools {
                     val h = args.optInt("height", scene.json.optInt("height", 360)).coerceIn(16, 2160)
                     val file = fileFor(outDir, args.optString("path", ""), "animation.mp4")
                     Output.encodeMp4(w, h, fps, count, file) { i -> Renderer.renderFrame(scene, start + i, w, h) }
-                    ok(JSONObject()
+                    val result = JSONObject()
                         .put("file", file.absolutePath)
                         .put("frames", count)
                         .put("fps", fps)
                         .put("width", w)
                         .put("height", h)
-                        .put("duration_sec", count.toDouble() / fps))
+                        .put("duration_sec", count.toDouble() / fps)
+                    Output.publish(file, true)?.let { result.put("gallery", it) }
+                    ok(result)
                 }
+
+                "render_preview" -> {
+                    val frame = args.optInt("frame", scene.json.optInt("frame_start", 1))
+                    val w = args.optInt("width", 320).coerceIn(16, 1920)
+                    val h = args.optInt("height", (w * 9 / 16).coerceAtLeast(16)).coerceIn(16, 1080)
+                    val pixels = Renderer.renderFrame(scene, frame, w, h)
+                    val png = Output.pngBytes(pixels, w, h)
+                    JSONObject()
+                        .put("content", JSONArray()
+                            .put(JSONObject().put("type", "image")
+                                .put("data", Base64.getEncoder().encodeToString(png))
+                                .put("mimeType", "image/png"))
+                            .put(JSONObject().put("type", "text")
+                                .put("text", "preview frame $frame ${w}x${h}")))
+                        .put("isError", false)
+                }
+
+                "render_start" -> ok(RenderJobs.start(scene, args, outDir))
+
+                "render_status" -> ok(RenderJobs.status(args.optString("job")))
+
 
                 else -> fail("Unknown tool: $name")
             }
@@ -396,5 +456,54 @@ object Tools {
         val name = requested.ifBlank { fallback }
         val f = File(name)
         return if (f.isAbsolute) f else File(outDir, name)
+    }
+}
+
+
+/** Background MP4 render jobs (render_start / render_status) so long renders never time out. */
+object RenderJobs {
+    private val jobs = ConcurrentHashMap<String, JSONObject>()
+    private val seq = AtomicInteger(1)
+
+    fun start(scene: Scene, args: JSONObject, outDir: File): JSONObject {
+        val id = "job-" + seq.getAndIncrement()
+        val job = JSONObject().put("job", id).put("state", "running").put("progress", 0.0)
+        jobs[id] = job
+
+        // snapshot so later scene edits do not change a render in flight
+        val snap = Scene()
+        snap.replaceWith(JSONObject(scene.json.toString()))
+
+        val fps = args.optInt("fps", snap.json.optInt("fps", 24)).coerceIn(1, 120)
+        val start = args.optInt("frame_start", snap.json.optInt("frame_start", 1))
+        val end = args.optInt("frame_end", snap.json.optInt("frame_end", 48))
+        val w = args.optInt("width", snap.json.optInt("width", 640)).coerceIn(16, 3840)
+        val h = args.optInt("height", snap.json.optInt("height", 360)).coerceIn(16, 2160)
+        val count = (end - start + 1).coerceAtLeast(1)
+        val name = args.optString("path", "").ifBlank { "animation.mp4" }
+        val file = File(name).let { if (it.isAbsolute) it else File(outDir, name) }
+
+        Thread({
+            try {
+                Output.encodeMp4(w, h, fps, count, file) { i ->
+                    val px = Renderer.renderFrame(snap, start + i, w, h)
+                    job.put("progress", (i + 1).toDouble() / count)
+                    px
+                }
+                job.put("state", "done").put("progress", 1.0)
+                    .put("file", file.absolutePath)
+                    .put("frames", count).put("fps", fps)
+                    .put("width", w).put("height", h)
+                Output.publish(file, true)?.let { job.put("gallery", it) }
+            } catch (e: Exception) {
+                job.put("state", "error").put("error", e.message ?: e.javaClass.simpleName)
+            }
+        }, "render-$id").start()
+        return job
+    }
+
+    fun status(id: String): JSONObject {
+        if (id.isEmpty()) throw SceneException("job is required")
+        return jobs[id] ?: throw SceneException("Unknown job: $id")
     }
 }

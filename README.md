@@ -21,20 +21,27 @@ No Blender, no native libraries, no runtime zip: one ~1 MB APK, pure Kotlin + An
   authorization code + PKCE S256, refresh tokens, so the Gemini app's "Add a custom app"
   (Connected Apps) flow works. The static Bearer token (shown in the app) also works.
 
-## Connect an agent
+## Connect an agent (no Termux, no tunnel command)
 
-The server listens on `http://127.0.0.1:9876/mcp` on the device. For a remote agent (Gemini):
+The app keeps an outbound long-poll to a Cloudflare Worker relay
+(`animation-pro-relay.againstv1.workers.dev`) and answers the requests it receives there
+with the same handler as the local server. On first launch it creates a device id and
+shows the public URL on screen:
 
-1. In Termux on the tablet: `cloudflared tunnel --url http://127.0.0.1:9876` → an
-   `https://<random>.trycloudflare.com` URL.
-2. Gemini → Settings → Connected Apps → Add a custom app → `https://<random>.trycloudflare.com/mcp`.
+`https://animation-pro-relay.againstv1.workers.dev/t/<device-id>/mcp`
+
+1. Open the app — it shows the public URL (Copy public URL) and the Bearer token.
+2. Gemini → Settings → Connected Apps → Add a custom app → paste the public URL.
 3. The consent page asks for the **Bearer token** shown in the app → Allow.
+
+The relay Worker lives in `relay/worker.js` (Durable Object `Tunnel`: `/poll`, `/respond`,
+proxy). The local server on `http://127.0.0.1:9876/mcp` still works for on-device agents.
 
 `curl` check:
 
 ```bash
-curl -i -X POST "https://<random>.trycloudflare.com/mcp" -H "Content-Type: application/json" -d '{}'
-# 401 + WWW-Authenticate: Bearer resource_metadata="https://<random>.trycloudflare.com/.well-known/oauth-protected-resource"
+curl -i -X POST "https://animation-pro-relay.againstv1.workers.dev/t/<device-id>/mcp" -H "Content-Type: application/json" -d '{}'
+# 401 + WWW-Authenticate: Bearer resource_metadata="https://animation-pro-relay.againstv1.workers.dev/.well-known/oauth-protected-resource"
 ```
 
 ## Build

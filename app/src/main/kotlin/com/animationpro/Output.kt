@@ -1,7 +1,12 @@
 package com.animationpro
 
+import android.content.ContentValues
+import android.content.Context
 import android.graphics.Bitmap
 import android.media.Image
+import android.os.Environment
+import android.provider.MediaStore
+import java.io.ByteArrayOutputStream
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
 import android.media.MediaFormat
@@ -11,6 +16,44 @@ import java.io.FileOutputStream
 
 /** PNG stills and H.264 MP4 encoding via MediaCodec + MediaMuxer (no native libraries). */
 object Output {
+
+    @Volatile
+    var appContext: Context? = null
+
+    /** PNG bytes for an MCP image content block. */
+    fun pngBytes(pixels: IntArray, width: Int, height: Int): ByteArray {
+        val bmp = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        bmp.setPixels(pixels, 0, width, 0, 0, width, height)
+        val out = ByteArrayOutputStream()
+        bmp.compress(Bitmap.CompressFormat.PNG, 100, out)
+        bmp.recycle()
+        return out.toByteArray()
+    }
+
+    /** Copy a finished file into the gallery (Movies/AnimationPro or Pictures/AnimationPro). */
+    fun publish(file: File, isVideo: Boolean): String? {
+        val ctx = appContext ?: return null
+        return try {
+            val resolver = ctx.contentResolver
+            val collection = if (isVideo) MediaStore.Video.Media.EXTERNAL_CONTENT_URI else MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+            val rel = if (isVideo) Environment.DIRECTORY_MOVIES + "/AnimationPro" else Environment.DIRECTORY_PICTURES + "/AnimationPro"
+            val mime = if (isVideo) "video/mp4" else "image/png"
+            val values = ContentValues().apply {
+                put(MediaStore.MediaColumns.DISPLAY_NAME, file.name)
+                put(MediaStore.MediaColumns.MIME_TYPE, mime)
+                put(MediaStore.MediaColumns.RELATIVE_PATH, rel)
+                put(MediaStore.MediaColumns.IS_PENDING, 1)
+            }
+            val uri = resolver.insert(collection, values) ?: return null
+            resolver.openOutputStream(uri)?.use { out -> file.inputStream().use { it.copyTo(out) } }
+            values.clear()
+            values.put(MediaStore.MediaColumns.IS_PENDING, 0)
+            resolver.update(uri, values, null, null)
+            uri.toString()
+        } catch (_: Exception) {
+            null
+        }
+    }
 
     fun savePng(pixels: IntArray, width: Int, height: Int, file: File) {
         val bmp = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
