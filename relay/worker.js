@@ -1,6 +1,12 @@
 // Animation Pro relay — Cloudflare Worker + Durable Object.
 // The Android app long-polls /t/<device>/poll, answers requests, and posts them back to /t/<device>/respond.
 // Public endpoint for agents: https://animation-pro-relay.againstv1.workers.dev/t/<device>/mcp
+//
+// OAuth discovery also works on the RFC 8414 / 9728 path-inserted URLs, which clients try
+// before the app-style ones:
+//   /.well-known/oauth-authorization-server/t/<device>
+//   /.well-known/openid-configuration/t/<device>
+//   /.well-known/oauth-protected-resource/t/<device>/mcp
 
 function json(o) {
   return new Response(JSON.stringify(o), { headers: { "content-type": "application/json" } });
@@ -20,13 +26,38 @@ function b64ToBytes(b64) {
   return bytes;
 }
 
+/** Resolve a public URL path to (device, appPath). Returns null when it is not for a device. */
+function route(pathname) {
+  let m = pathname.match(/^\/t\/([A-Za-z0-9_-]+)(\/.*)?$/);
+  if (m) return { device: m[1], path: m[2] || "/" };
+
+  m = pathname.match(/^\/\.well-known\/oauth-authorization-server\/t\/([A-Za-z0-9_-]+)$/);
+  if (m) return { device: m[1], path: "/.well-known/oauth-authorization-server" };
+
+  m = pathname.match(/^\/\.well-known\/openid-configuration\/t\/([A-Za-z0-9_-]+)$/);
+  if (m) return { device: m[1], path: "/.well-known/oauth-authorization-server" };
+
+  m = pathname.match(/^\/\.well-known\/oauth-protected-resource\/t\/([A-Za-z0-9_-]+)(\/.*)?$/);
+  if (m) return { device: m[1], path: "/.well-known/oauth-protected-resource" + (m[2] || "") };
+
+  return null;
+}
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
-    const m = url.pathname.match(/^\/t\/([A-Za-z0-9_-]+)(\/.*)?$/);
-    if (!m) return new Response("Animation Pro relay. Endpoint: /t/<device>/mcp", { status: 200 });
-    const id = env.TUNNEL.idFromName(m[1]);
-    return env.TUNNEL.get(id).fetch(request);
+    const r = route(url.pathname);
+    if (!r) return new Response("Animation Pro relay. Endpoint: /t/<device>/mcp", { status: 200 });
+
+    const id = env.TUNNEL.idFromName(r.device);
+    const headers = new Headers(request.headers);
+    headers.set("x-ap-path", r.path + url.search);
+    headers.set("x-ap-prefix", "/t/" + r.device);
+
+    const init = { method: request.method, headers };
+    if (request.method !== "GET" && request.method !== "HEAD") init.body = await request.arrayBuffer();
+
+    return env.TUNNEL.get(id).fetch(new Request(url.origin + "/__relay", init));
   },
 };
 
@@ -39,8 +70,9 @@ export class Tunnel {
   }
 
   async fetch(request) {
-    const url = new URL(request.url);
-    const sub = url.pathname.replace(/^\/t\/[^/]+/, "") || "/";
+    const apPath = request.headers.get("x-ap-path") || "/";
+    const prefix = request.headers.get("x-ap-prefix") || "";
+    const sub = apPath.split("?")[0];
 
     if (sub === "/poll") {
       const item = this.queue.shift();
@@ -73,11 +105,13 @@ export class Tunnel {
     const id = String(this.seq++);
     const body = bytesToB64(await request.arrayBuffer());
     const headers = {};
-    for (const [k, v] of request.headers) headers[k] = v;
+    for (const [k, v] of request.headers) {
+      if (k.toLowerCase().startsWith("x-ap-")) continue;
+      headers[k] = v;
+    }
     headers["x-forwarded-proto"] = "https";
-    const prefixMatch = url.pathname.match(/^\/t\/[^/]+/);
-    headers["x-forwarded-prefix"] = prefixMatch ? prefixMatch[0] : "";
-    const item = { id, method: request.method, path: sub + url.search, headers, body };
+    headers["x-forwarded-prefix"] = prefix;
+    const item = { id, method: request.method, path: apPath, headers, body };
 
     const waiter = this.pollWaiter;
     if (waiter) {

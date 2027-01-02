@@ -42,12 +42,25 @@ class McpEngine(private val ctx: Context) {
 
     // ------------------------------------------------------------------ routing
 
+    private val requestLog = java.util.concurrent.ConcurrentLinkedDeque<String>()
+
     fun handleRequest(req: HttpRequest): HttpResponse {
+        val res = dispatch(req)
+        try {
+            requestLog.addFirst("${System.currentTimeMillis() / 1000} ${req.method} ${req.path} -> ${res.status}")
+            while (requestLog.size > 200) requestLog.pollLast()
+        } catch (_: Exception) {
+        }
+        return res
+    }
+
+    private fun dispatch(req: HttpRequest): HttpResponse {
         val path = req.path
         val base = baseUrl(req)
 
         if (req.method == "GET") {
             when {
+                path == "/debug/requests" -> return json(200, JSONObject().put("requests", JSONArray(requestLog.toList())))
                 path == "/health" -> return json(200, JSONObject()
                     .put("status", "ok")
                     .put("app", "animation-pro-mcp")
